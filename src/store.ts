@@ -41,7 +41,7 @@ class ObrStore implements Store {
   demo = false;
 
   async listarTokens(): Promise<TokenInfo[]> {
-    const items = await OBR.scene.items.getItems((i) => i.layer === "CHARACTER");
+    const items = await OBR.scene.items.getItems((i) => i.layer === "CHARACTER" || i.layer === "MOUNT");
     return items.map((i) => ({
       id: i.id,
       nome: i.name,
