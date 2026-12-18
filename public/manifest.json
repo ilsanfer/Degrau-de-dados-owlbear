@@ -1,0 +1,16 @@
+{
+  "action": {
+    "height": 640,
+    "icon": "icon.svg",
+    "popover": "index.html",
+    "title": "Degraus de Dados",
+    "width": 420
+  },
+  "author": "Ilbert S. Ferreira",
+  "background_url": "background.html",
+  "description": "Ficha, Escada de Dados com Vantagem/Desvantagem e iniciativa dinâmica do sistema homebrew Degraus de Dados (Beta v1.6).",
+  "icon": "icon.svg",
+  "manifest_version": 1,
+  "name": "Degraus de Dados",
+  "version": "0.1.0"
+}

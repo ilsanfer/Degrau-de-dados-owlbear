@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
+  <rect x="4" y="4" width="92" height="92" rx="18" fill="#221633"/>
+  <!-- escada de degraus -->
+  <path d="M14 78 h16 v-14 h16 v-14 h16 v-14 h16 v-14" fill="none" stroke="#8b5cf6" stroke-width="7" stroke-linecap="round" stroke-linejoin="round"/>
+  <!-- dado -->
+  <g transform="rotate(-12 72 26)">
+    <rect x="56" y="10" width="32" height="32" rx="7" fill="#ece4f7"/>
+    <circle cx="65" cy="19" r="3.4" fill="#4a2d6b"/>
+    <circle cx="79" cy="19" r="3.4" fill="#4a2d6b"/>
+    <circle cx="72" cy="26" r="3.4" fill="#8b5cf6"/>
+    <circle cx="65" cy="33" r="3.4" fill="#4a2d6b"/>
+    <circle cx="79" cy="33" r="3.4" fill="#4a2d6b"/>
+  </g>
+</svg>

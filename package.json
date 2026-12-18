@@ -1,0 +1,23 @@
+{
+  "name": "degraus-de-dados-owlbear",
+  "version": "0.1.0",
+  "description": "Extensão Owlbear Rodeo do sistema Degraus de Dados (Beta v1.6)",
+  "main": "index.js",
+  "scripts": {
+    "test": "node --test tests/logic.test.ts",
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview --port 4173"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "dependencies": {
+    "@owlbear-rodeo/sdk": "^3.1.0"
+  },
+  "devDependencies": {
+    "typescript": "^7.1.2",
+    "vite": "^8.4.4"
+  },
+  "type": "module"
+}
