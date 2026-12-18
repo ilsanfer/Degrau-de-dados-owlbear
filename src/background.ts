@@ -23,7 +23,7 @@ OBR.onReady(() => {
       if (!item) return;
       void OBR.popover.open({
         id: "com.degrausdedados/ficha-popover",
-        url: `/index.html?token=${encodeURIComponent(item.id)}&aba=ficha`,
+        url: `https://ilsanfer.github.io/Degrau-de-dados-owlbear/index.html?token=${encodeURIComponent(item.id)}&aba=ficha`,
         width: 420,
         height: 640,
         anchorElementId: elementId,
