@@ -9,7 +9,7 @@ OBR.onReady(() => {
     id: "com.degrausdedados/ficha-menu",
     icons: [
       {
-        icon: "icon.svg",
+        icon: "https://ilsanfer.github.io/Degrau-de-dados-owlbear/icon.svg",
         label: "Ficha Degraus de Dados",
         filter: {
           min: 1,
