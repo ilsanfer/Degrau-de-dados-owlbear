@@ -1,16 +1,16 @@
 {
   "action": {
     "height": 640,
-    "icon": "https://ilsanfer.github.io/Degrau-de-dados-owlbear/icon.svg?v=041",
-    "popover": "https://ilsanfer.github.io/Degrau-de-dados-owlbear/index.html?v=041",
+    "icon": "https://ilsanfer.github.io/Degrau-de-dados-owlbear/icon.svg?v=042",
+    "popover": "https://ilsanfer.github.io/Degrau-de-dados-owlbear/index.html?v=042",
     "title": "Degraus de Dados",
     "width": 420
   },
   "author": "Ilbert S. Ferreira",
-  "background_url": "https://ilsanfer.github.io/Degrau-de-dados-owlbear/background.html?v=041",
+  "background_url": "https://ilsanfer.github.io/Degrau-de-dados-owlbear/background.html?v=042",
   "description": "Ficha, Escada de Dados com Vantagem/Desvantagem e iniciativa dinâmica do sistema homebrew Degraus de Dados (Beta v1.6).",
-  "icon": "https://ilsanfer.github.io/Degrau-de-dados-owlbear/icon.svg?v=041",
+  "icon": "https://ilsanfer.github.io/Degrau-de-dados-owlbear/icon.svg?v=042",
   "manifest_version": 1,
   "name": "Degraus de Dados",
-  "version": "0.4.1"
+  "version": "0.4.2"
 }

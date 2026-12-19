@@ -152,17 +152,59 @@ export function pontosAura(
 /** Alcance máximo em espaços a partir do texto da arma/talento. */
 export function alcanceMaxQuadrados(alcance: string | undefined): number {
   const s = (alcance ?? "").toLowerCase();
-  const numero = s.match(/(\d+)\s*q/);
-  if (/adjacente|corpo a corpo/.test(s)) return 1.5; // adjacente com folga p/ tokens grandes
-  if (numero) return Number(numero[1]);
+  // Corpo a corpo tem folga de meio espaço: token encostado nem sempre tem o
+  // centro exatamente a 1 célula (alinhamento livre, diagonal, token grande).
+  // "Adjacente (1q)"/"1 espaço" também é corpo a corpo — nunca 1.0 exato.
+  if (/adjacente|corpo a corpo|melee/.test(s)) return 1.5;
+  const numero = s.match(/(\d+(?:[.,]\d+)?)\s*(?:q\b|quadrados?|espa[çc]os?|hex(?:es)?\b|c[ée]lulas?)/);
+  if (numero) {
+    const n = Number(numero[1].replace(",", "."));
+    return n <= 1 ? 1.5 : n;
+  }
   if (/longo/.test(s)) return 18;
   if (/m[ée]dio/.test(s)) return 12;
   if (/curto/.test(s)) return 6;
+  // Número solto ("alcance 6") de ficha antiga/editada à mão.
+  const solto = s.match(/\b(\d+)\b/);
+  if (solto) {
+    const n = Number(solto[1]);
+    return n <= 1 ? 1.5 : n;
+  }
   return 1.5;
 }
 
 export function ehCorpoACorpo(alcance: string | undefined): boolean {
   return alcanceMaxQuadrados(alcance) <= 1.5;
+}
+
+export interface PosicaoToken {
+  x: number; y: number;
+  /** Raio do token em espaços (0.5 = ocupa 1 espaço; 1 = ocupa 2×2). */
+  raioEspacos?: number;
+}
+
+/**
+ * Distância em espaços entre as BORDAS ocupadas pelos tokens, na convenção
+ * do sistema (encostados = 1). Centros de tokens grandes encostados distam
+ * mais de 1 célula; sem descontar o raio, o filtro escondia Atacar com o
+ * alvo visualmente adjacente (sintoma v0.4.1).
+ */
+export function distanciaEntreTokens(
+  origem: PosicaoToken, alvo: PosicaoToken, dpi: number, tipo: TipoGrade = "SQUARE",
+): number {
+  const centros = distanciaEspacos(origem, alvo, dpi, tipo);
+  const raioOrigem = Math.max(0.5, origem.raioEspacos ?? 0.5);
+  const raioAlvo = Math.max(0.5, alvo.raioEspacos ?? 0.5);
+  return Math.max(0, centros - (raioOrigem + raioAlvo) + 1);
+}
+
+/**
+ * Distância dentro do alcance? Corpo a corpo (máx. 1.5) já carrega a folga
+ * de meio espaço; alcances maiores ganham meio espaço na borda (centro fora
+ * do alinhamento perfeito). Distância inteira acima do alcance nunca entra.
+ */
+export function distanciaDentroDoAlcance(distancia: number, alcanceMax: number): boolean {
+  return distancia <= alcanceMax + (alcanceMax > 1.5 ? 0.5 : 0);
 }
 
 /**
@@ -171,15 +213,15 @@ export function ehCorpoACorpo(alcance: string | undefined): boolean {
  */
 export function opcaoDentroDoAlcance(
   alcance: string | undefined,
-  origem: { x: number; y: number },
-  alvos: Array<{ x: number; y: number }>,
+  origem: PosicaoToken,
+  alvos: PosicaoToken[],
   dpi: number,
   temGrade: boolean,
   tipo: TipoGrade = "SQUARE",
 ): boolean {
   if (!temGrade || !dpi) return true;
   const max = alcanceMaxQuadrados(alcance);
-  return alvos.some((alvo) => distanciaEspacos(origem, alvo, dpi, tipo) <= max);
+  return alvos.some((alvo) => distanciaDentroDoAlcance(distanciaEntreTokens(origem, alvo, dpi, tipo), max));
 }
 
 export function proporcao(atual: number, max: number): number {

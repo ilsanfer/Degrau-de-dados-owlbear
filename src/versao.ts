@@ -4,8 +4,8 @@
 // extensão carrega ?v=<versão sem pontos>; SUBIR esta constante (e as queries
 // do public/manifest.json) a cada release. Assets JS/CSS do Vite já têm hash
 // no nome, então não precisam de query.
-export const VERSAO = "0.4.1";
-export const VERSAO_QUERY = "041";
+export const VERSAO = "0.4.2";
+export const VERSAO_QUERY = "042";
 export const URL_PUBLICADA = "https://ilsanfer.github.io/Degrau-de-dados-owlbear/index.html";
 
 /** Acrescenta ?v=NNN (preservando um v já presente) e parâmetros extras. */

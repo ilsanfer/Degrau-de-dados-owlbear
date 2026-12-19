@@ -5,10 +5,12 @@
 // painel. Toda escrita de estado passa pelas operações nomeadas de estado.ts.
 import OBR from "@owlbear-rodeo/sdk";
 import {
-  distanciaEspacos, motivoSelecaoIgnorada, removerCombatentesAusentes,
+  motivoSelecaoIgnorada, removerCombatentesAusentes,
   rotuloGrupo, tokenSobClique,
 } from "./combate-logic";
-import type { TipoGrade } from "./combate-logic";
+import type { PosicaoToken, TipoGrade } from "./combate-logic";
+import { escolherAlvoPendente } from "./ataque-logic";
+import { raioEspacosDoItem } from "./estado";
 import { criarEstado } from "./estado";
 import { sincronizarIndicadores } from "./indicadores";
 import { abrirMenuToken, fecharMenuToken } from "./menu-token";
@@ -114,34 +116,43 @@ async function ativarToken(id: string) {
   ).catch(() => undefined);
 }
 
-/** Mira em andamento: o token clicado vira alvo (área marca o raio) e a reação sobe. */
+/**
+ * Mira em andamento: o token clicado vira alvo (área marca o raio), ◎
+ * aparece e o menu de reação sobe no alvo. Validação compartilhada com o
+ * plano B (botões de alvo no menu); clique inválido avisa o motivo em vez
+ * de falhar em silêncio.
+ */
 async function escolherAlvoMira(id: string) {
   const combate = await estado.getCombate();
-  const pendente = combate.pendente;
-  if (!combate.ativo || pendente?.aguardando !== "mira" || id === pendente.atacanteId) return;
-  if (!combate.combatentes.some((c) => c.tokenId === id)) return;
+  if (!combate.ativo || combate.pendente?.aguardando !== "mira") return;
   const items = await itensTokens().catch(() => []);
-  const centro = items.find((i) => i.id === id)?.position;
-  const dpi = (await OBR.scene.grid.getDpi().catch(() => 150)) || 150;
-  const tipoGrade = await OBR.scene.grid.getType().catch(() => "SQUARE" as TipoGrade);
-  let alvoIds = [id];
-  if (pendente.areaRaioQ > 0 && centro) {
-    alvoIds = combate.combatentes
-      .filter((c) => c.tokenId !== pendente.atacanteId)
-      .filter((c) => {
-        const pos = items.find((i) => i.id === c.tokenId)?.position;
-        return pos && distanciaEspacos(centro, pos, dpi, tipoGrade) <= pendente.areaRaioQ + 0.5;
-      })
-      .map((c) => c.tokenId);
-    if (!alvoIds.includes(id)) alvoIds.unshift(id);
+  const posicoes = new Map<string, PosicaoToken>();
+  for (const item of items) {
+    posicoes.set(item.id, {
+      x: item.position.x, y: item.position.y,
+      raioEspacos: raioEspacosDoItem(item as Parameters<typeof raioEspacosDoItem>[0]),
+    });
   }
+  const [dpiBruto, opacidade, tipoGrade] = await Promise.all([
+    OBR.scene.grid.getDpi().catch(() => null),
+    OBR.scene.grid.getOpacity().catch(() => 1),
+    OBR.scene.grid.getType().catch(() => "SQUARE" as TipoGrade),
+  ]);
+  const grade = { dpi: dpiBruto || 150, temGrade: opacidade > 0 && !!dpiBruto, tipo: tipoGrade };
+  let alvoIds: string[] = [];
+  let erro: string | null = null;
   await estado.atualizarCombate("escolher o alvo da ação", (c) => {
-    if (!c.pendente || c.pendente.aguardando !== "mira") return;
-    c.pendente.aguardando = "reacao";
-    c.pendente.alvoIds = alvoIds;
-    c.alvosIds = alvoIds;
+    const r = escolherAlvoPendente(c, id, posicoes, grade);
+    erro = r.erro;
+    alvoIds = r.alvoIds;
+    if (!r.erro) Object.assign(c, r.estado);
   });
-  await abrirMenuToken(alvoIds[0], { reacao: alvoIds[0] });
+  if (erro) {
+    log("clique de mira recusado:", erro);
+    await OBR.notification.show(`Degraus: ${erro}`, "WARNING").catch(() => undefined);
+    return;
+  }
+  if (alvoIds.length) await abrirMenuToken(alvoIds[0], { reacao: alvoIds[0] });
 }
 
 // ---------------- Ferramenta de combate ----------------
@@ -198,7 +209,14 @@ async function cliqueFerramenta(clique: { x: number; y: number }, alvoDiretoId?:
 
   // Mira em andamento: o clique escolhe o alvo.
   if (combate.pendente?.aguardando === "mira") {
-    if (sobClique) await escolherAlvoMira(sobClique.tokenId);
+    if (sobClique) {
+      await escolherAlvoMira(sobClique.tokenId);
+    } else {
+      await OBR.notification.show(
+        "Degraus: clique num token alvo no mapa — ou escolha o alvo no menu do atacante. Cancelar fica no menu.",
+        "INFO",
+      ).catch(() => undefined);
+    }
     return true; // clique fora durante a mira não cancela a ação
   }
   if (combate.pendente) return true;

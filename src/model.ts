@@ -127,6 +127,80 @@ function normalizarCondicoes(brutas: unknown, sangrandoLegado: unknown): string[
   return [...lista.filter((c) => c !== "Sangrando"), ...Array<string>(marcas).fill("Sangrando")];
 }
 
+/** Ataque desarmado padrão: ficha herdada sem arma nunca fica sem Atacar. */
+export function ataqueDesarmadoPadrao(): Equipamento {
+  return {
+    id: "eq-desarmado-padrao", kind: "arma", nome: "Ataque desarmado", equipado: true,
+    tipoArma: "desarmado", atributo: "FOR", dadoDano: 4, alcance: "Adjacente",
+    empunhadura: "—", modulos: [],
+  };
+}
+
+function numeroOuTextoDado(bruto: unknown): number | undefined {
+  if (typeof bruto === "number" && bruto > 0) return Math.trunc(bruto);
+  if (typeof bruto === "string") {
+    const m = bruto.match(/d(\d+)/i) ?? bruto.match(/^\s*(\d+)\s*$/);
+    if (m) return Number(m[1]);
+  }
+  return undefined;
+}
+
+/**
+ * Normaliza um equipamento de qualquer versão da ficha. Fichas herdadas
+ * podem vir sem `kind`/`equipado`/`alcance`, com dado em texto ("1d6") ou
+ * equipado em texto — nada disso pode esconder a arma do menu de ataque.
+ * `equipado: false` explícito é respeitado (arma guardada de propósito).
+ */
+export function normalizarEquipamento(bruto: unknown, indice = 0): Equipamento {
+  if (typeof bruto === "string") return equipamentoDeTexto(bruto);
+  const e = (bruto && typeof bruto === "object" ? bruto : {}) as Record<string, any>;
+  const nome = typeof e.nome === "string" && e.nome ? e.nome : "Equipamento";
+  const baixo = nome.toLowerCase();
+  const dadoDano = numeroOuTextoDado(e.dadoDano ?? e.dano);
+  const dadoBloqueio = numeroOuTextoDado(e.dadoBloqueio ?? e.bloqueio);
+  let kind: Equipamento["kind"] = e.kind === "arma" || e.kind === "defesa" || e.kind === "item"
+    ? e.kind
+    : e.tipoArma || dadoDano || /arma|espada|machado|arco|besta|lan[çc]a|adaga|clava|martelo|punho|desarmado/.test(baixo)
+      ? "arma"
+      : e.tipoDefesa || dadoBloqueio || /armadura|escudo/.test(baixo) ? "defesa" : "item";
+  const equipado = e.equipado === false || e.equipado === "false" || e.equipado === "não" || e.equipado === "nao"
+    ? false
+    : true; // ausente/texto afirmativo = equipado (padrão das fichas antigas)
+  const eq: Equipamento = {
+    id: typeof e.id === "string" && e.id ? e.id : `eq-legado-${indice}-${baixo.replace(/[^a-z0-9]+/g, "-")}`,
+    kind, nome, equipado,
+    modulos: Array.isArray(e.modulos)
+      ? e.modulos.filter((m: any) => m && typeof m.nome === "string")
+        .map((m: any) => ({ nome: m.nome, efeito: typeof m.efeito === "string" ? m.efeito : "", personalizado: !!m.personalizado }))
+      : [],
+  };
+  if (kind === "arma") {
+    const disparo = /disparo|dist[âa]ncia|arco|besta/.test(baixo) || /curto|m[ée]dio|longo/.test(String(e.alcance ?? "").toLowerCase());
+    eq.tipoArma = e.tipoArma === "leve" || e.tipoArma === "pesada" || e.tipoArma === "desarmado"
+      ? e.tipoArma
+      : /desarmado|punho/.test(baixo) ? "desarmado" : /pesada/.test(baixo) ? "pesada" : "leve";
+    eq.atributo = e.atributo === "FOR" || e.atributo === "DES" || e.atributo === "INT" || e.atributo === "VON"
+      ? e.atributo : disparo ? "DES" : "FOR";
+    eq.dadoDano = dadoDano ?? (eq.tipoArma === "pesada" ? 8 : eq.tipoArma === "desarmado" ? 4 : 6);
+    eq.alcance = typeof e.alcance === "string" && e.alcance.trim()
+      ? e.alcance : disparo ? "Curto (6q)" : "Adjacente";
+    eq.empunhadura = typeof e.empunhadura === "string" ? e.empunhadura : eq.tipoArma === "pesada" ? "2 mãos" : "1 mão";
+  } else if (kind === "defesa") {
+    eq.tipoDefesa = ["armadura-leve", "armadura-pesada", "escudo-leve", "escudo-pesado"].includes(e.tipoDefesa)
+      ? e.tipoDefesa
+      : /escudo pesado/.test(baixo) ? "escudo-pesado"
+        : /escudo/.test(baixo) ? "escudo-leve"
+          : /armadura pesada/.test(baixo) ? "armadura-pesada" : "armadura-leve";
+    eq.dadoBloqueio = dadoBloqueio ?? (eq.tipoDefesa!.startsWith("escudo") ? null
+      : eq.tipoDefesa === "armadura-pesada" ? 10 : 6);
+  } else {
+    eq.quantidade = typeof e.quantidade === "number" ? e.quantidade : 1;
+    eq.descricao = typeof e.descricao === "string" ? e.descricao : "";
+    if (e.equipado === undefined) eq.equipado = false;
+  }
+  return eq;
+}
+
 /** Normaliza/migra qualquer objeto dos metadados para a Ficha v2. */
 export function normalizarFicha(bruta: unknown, nomeToken: string): Ficha | null {
   if (!bruta || typeof bruta !== "object") return null;
@@ -153,19 +227,31 @@ export function normalizarFicha(bruta: unknown, nomeToken: string): Ficha | null
   if (Array.isArray(b.talentos)) {
     ficha.talentos = b.talentos.map((t: any) => typeof t === "string" ? talentoDeTexto(t) : { ...talentoVazio(), ...t, id: t.id ?? novoId("tal") });
   }
-  if (Array.isArray(b.equipamentos) && b.equipamentos.length) {
-    ficha.equipamentos = b.equipamentos.map((e: any) => ({ modulos: [], equipado: true, ...e, id: e.id ?? novoId("eq") }));
-  } else {
-    const eqs: Equipamento[] = [];
-    if (b.armadura === "leve" || b.armadura === "pesada") eqs.push(equipamentoDoKit(`armadura-${b.armadura}`));
-    if (b.escudo === "leve" || b.escudo === "pesado") eqs.push(equipamentoDoKit(`escudo-${b.escudo}`));
-    if (Array.isArray(b.inventario)) for (const item of b.inventario) {
-      const eq = equipamentoDeTexto(String(item));
-      if (eq.kind === "defesa" && eqs.some((x) => x.tipoDefesa === eq.tipoDefesa)) continue;
-      eqs.push(eq);
-    }
-    ficha.equipamentos = eqs;
+  // Equipamentos estruturados + resquícios legados (armadura/escudo soltos e
+  // inventário em texto) mesclados: ficha herdada pode ter a arma só no
+  // inventário e equipamentos só com a armadura — antes a arma sumia.
+  const eqs: Equipamento[] = Array.isArray(b.equipamentos)
+    ? b.equipamentos.map((e: unknown, i: number) => normalizarEquipamento(e, i))
+    : [];
+  const jaTem = (eq: Equipamento) => eqs.some((x) =>
+    (eq.kind === "defesa" && x.kind === "defesa" && x.tipoDefesa === eq.tipoDefesa)
+    || x.nome.toLowerCase() === eq.nome.toLowerCase());
+  if (b.armadura === "leve" || b.armadura === "pesada") {
+    const eq = equipamentoDoKit(`armadura-${b.armadura}`);
+    if (!jaTem(eq)) eqs.push(eq);
   }
+  if (b.escudo === "leve" || b.escudo === "pesado") {
+    const eq = equipamentoDoKit(`escudo-${b.escudo}`);
+    if (!jaTem(eq)) eqs.push(eq);
+  }
+  if (Array.isArray(b.inventario)) for (const item of b.inventario) {
+    const eq = equipamentoDeTexto(String(item));
+    if (!jaTem(eq)) eqs.push(eq);
+  }
+  // Sem nenhuma arma registrada, ganha o ataque desarmado padrão na
+  // migração: Atacar nunca some em silêncio por ficha incompleta.
+  if (!eqs.some((e) => e.kind === "arma")) eqs.push(ataqueDesarmadoPadrao());
+  ficha.equipamentos = eqs;
   return ficha;
 }
 export type Grupo = "aliados" | "ameacas";
@@ -199,6 +285,10 @@ export interface AcaoPendente {
   donoId?: string; donoNome?: string; criadaEm?: number;
   atributo: Atributo; dadoDano?: number; areaRaioQ: number; degrauBase: number;
   custoPm: number; talentoId?: string; custosCobrados?: boolean;
+  /** PA cobrado só na resolução (ataque = 1; ausente em pendentes antigos = 1). */
+  custoPa?: number;
+  /** Alcance máximo em espaços da arma/talento, para validar o alvo da mira. */
+  alcanceMaxQ?: number;
   aguardando: "mira" | "reacao" | "critico";
   alvoIds: string[]; resolvidos: string[];
   /** Defesa e teste já rolados aguardando escolha do crítico. */

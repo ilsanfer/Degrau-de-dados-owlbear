@@ -19,11 +19,15 @@ combate e o chat nos metadados da sala.
   por alcance. Clicar fora devolve a vez ao grupo. Falha não corta o turno:
   decide para onde a iniciativa vai ao encerrar. Fôlego de Combate e Dívida
   Tática são automáticos.
-- **Ataque e reação** — atacar/talento com teste entra em mira, o clique escolhe
-  o alvo (ícone ◎, área inclusive), o menu de reação sobe no alvo
-  (Esquivar/Bloquear/talento de reação/não reagir), crítico pede
-  Impacto/Abertura, e dano, PM, PA/PAr e condições são descontados
-  automaticamente. Cancelar existe em todo menu.
+- **Ataque e reação** — Atacar é atalho para a arma equipada (nunca ação
+  genérica): entra em mira sem cobrar PA, o clique no mapa escolhe o alvo
+  (plano B: botões de alvo no menu), o ícone ◎ marca o alvo e o menu de
+  reação sobe nele (Esquivar/Bloquear/talento de reação/não reagir);
+  crítico pede Impacto/Abertura, e dano, PM, PA/PAr e condições são
+  descontados uma única vez, só na resolução. Cancelar existe em todo
+  menu. Sem arma no alcance, o menu diz o motivo (distância, arma
+  desequipada com botão de equipar); ficha sem arma ganha ataque
+  desarmado na migração.
 - **Indicadores nos tokens** (só em combate) — arco superior vermelho de PV
   (escurece abaixo de 50%), arco inferior azul de PM, letras **A** (PA) à
   esquerda e **R** (PAr) à direita em laranja, exclamação de quem pode agir,
@@ -65,6 +69,7 @@ src/logic.ts           escada de dados, graus, piso de dano, riqueza — testado
 src/criacao.ts         criação guiada com validação — testado
 src/model.ts           tipos Ficha/Combate, presets, normalização/migração
 src/combate-logic.ts   iniciativa, alcance (quadrado/hex), indicadores puros — testado
+src/ataque-logic.ts    fluxo Atacar → mira → alvo → reação (puro) — testado
 src/resolucao.ts       resolução automática de ataque/reação — testado
 src/estado-core.ts     operações nomeadas de estado (sem Owlbear) — testado
 src/estado.ts          adaptadores: Owlbear e demo local
@@ -108,7 +113,7 @@ versões quando a URL não muda, então toda URL carrega `?v=NNN` (versão sem
 pontos). O bump é um comando só:
 
 ```bash
-npm run bump -- 0.4.1   # package.json + manifest (version e ?v=) + src/versao.ts
+npm run bump -- 0.4.2   # package.json + manifest (version e ?v=) + src/versao.ts
 npm test && npm run build
 ```
 

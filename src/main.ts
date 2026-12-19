@@ -6,7 +6,9 @@ import { ACOES, ANCESTRALIDADES, CATEGORIAS, CategoriaAmeaca, KITS, MODULOS_ARMA
 import { RascunhoCriacao, construirFicha, rascunhoPadrao, validarCriacao } from "./criacao";
 import { Estado, GradeInfo, TokenInfo, carregarInicial, criarEstado, descreverErro } from "./estado";
 import { abrirMenuToken, fecharMenuToken } from "./menu-token";
-import { aplicarFolegoMax, encerrarTurnoEstado, gastarMovimento, opcaoDentroDoAlcance, paParMaximos, rotuloGrupo, textoFimTurno } from "./combate-logic";
+import { aplicarFolegoMax, distanciaDentroDoAlcance, distanciaEntreTokens, encerrarTurnoEstado, gastarMovimento, opcaoDentroDoAlcance, paParMaximos, rotuloGrupo, textoFimTurno } from "./combate-logic";
+import type { PosicaoToken } from "./combate-logic";
+import { armaDoBotaoGenerico, cobrarCustoPendente, diagnosticarAtaque, escolherAlvoPendente, formatarEspacos, pendenteDeAtaque } from "./ataque-logic";
 import { CONDICOES_CFG } from "./config";
 import { AcaoPendente, EventoChat } from "./model";
 import { aplicarSangramento, bloqueiosGratuitos, dadoBloqueio, dadoDanoDoTalento, raioAreaQuadrados, resolverAtaque, Defesa } from "./resolucao";
@@ -432,8 +434,11 @@ function viewReacao(): string {
   const p = combate.pendente;
   const alvoTok = tokens.find((x) => x.id === reacaoTokenId);
   const atacanteTok = p ? tokens.find((x) => x.id === p.atacanteId) : null;
-  if (!p || !alvoTok?.ficha || !atacanteTok?.ficha) {
-    return `<section class="cartao menu-token"><p class="vazio">Nenhuma reação pendente.</p>
+  if (!p || !alvoTok?.ficha || !atacanteTok?.ficha || p.aguardando === "mira"
+    || !p.alvoIds.includes(reacaoTokenId!)) {
+    return `<section class="cartao menu-token"><p class="vazio">${p?.aguardando === "mira"
+      ? "◎ Mira em andamento: escolha o alvo no mapa ou no menu do atacante."
+      : "Nenhuma reação pendente."}</p>
       <button data-acao="reacao-fechar">Fechar</button></section>`;
   }
   const f = alvoTok.ficha;
@@ -509,11 +514,26 @@ function viewBastidores(): string {
 
 // ---------------- Menu contextual do token (popover ancorado) ----------------
 function combatenteDoMenu() { return combate.combatentes.find((c) => c.tokenId === menuTokenId) ?? null; }
-function posicoesOponentes(grupo: Grupo): Array<{ x: number; y: number }> {
+function posicaoDoToken(t: TokenInfo | undefined): PosicaoToken | null {
+  return t?.posicao ? { ...t.posicao, raioEspacos: t.raioEspacos } : null;
+}
+function oponentesDoMenu(grupo: Grupo): Array<{ combatente: Combatente; posicao: PosicaoToken | null }> {
   return combate.combatentes
     .filter((c) => c.grupo !== grupo)
-    .map((c) => tokens.find((t) => t.id === c.tokenId)?.posicao)
-    .filter((p): p is { x: number; y: number } => !!p);
+    .map((c) => ({ combatente: c, posicao: posicaoDoToken(tokens.find((t) => t.id === c.tokenId)) }));
+}
+function posicoesOponentes(grupo: Grupo): PosicaoToken[] {
+  return oponentesDoMenu(grupo)
+    .map((o) => o.posicao)
+    .filter((p): p is PosicaoToken => !!p);
+}
+function posicoesCombatentes(): Map<string, PosicaoToken> {
+  const mapa = new Map<string, PosicaoToken>();
+  for (const c of combate.combatentes) {
+    const pos = posicaoDoToken(tokens.find((t) => t.id === c.tokenId));
+    if (pos) mapa.set(c.tokenId, pos);
+  }
+  return mapa;
 }
 
 function viewMenuToken(): string {
@@ -524,20 +544,46 @@ function viewMenuToken(): string {
       <button data-acao="menu-cancelar">Fechar</button></section>`;
   }
   const f = tok.ficha;
-  const origem = tok.posicao ?? { x: 0, y: 0 };
+  const origem: PosicaoToken = posicaoDoToken(tok) ?? { x: 0, y: 0 };
   const oponentes = posicoesOponentes(c.grupo);
-  const armas = f.equipamentos.filter((e) => e.kind === "arma" && e.equipado
-    && opcaoDentroDoAlcance(e.alcance, origem, oponentes, grade.dpi, grade.temGrade, grade.tipo));
+  const diag = diagnosticarAtaque(f, origem, oponentes, grade);
+  const armas = diag.armasNoAlcance;
   const talentosDaAcao = (acaoNome: string) => f.talentos.filter((t) => t.acao === acaoNome);
   const talentosSoltos = f.talentos.filter((t) => !t.acao);
   const cabecalho = `<div class="secao-topo"><h3>${esc(f.nome)}</h3>
-      <span class="nota">PA ${f.pa} · PAr ${f.par} · PM ${f.pm.atual}</span></div>`;
+      <span class="nota">PA ${f.pa} · PAr ${f.par} · PM ${f.pm.atual}</span></div>
+    ${aviso ? `<p class="aviso">${esc(aviso)}</p>` : ""}`;
+  // Arma guardada não some em silêncio: o menu oferece equipar na hora.
+  const botoesEquipar = diag.armasDesequipadas.map((arma) =>
+    `<button class="submenu" data-acao="equipar-arma-menu" data-id="${arma.id}">Equipar ${esc(arma.nome)} <span class="nota">d${arma.dadoDano} · ${esc(arma.alcance ?? "")}</span></button>`).join("");
+  const notaSemAtaque = diag.motivoSemAtaque
+    ? `<p class="nota">${esc(diag.motivoSemAtaque)}</p>${botoesEquipar ? `<div class="menu-opcoes">${botoesEquipar}</div>` : ""}`
+    : "";
   const pend = combate.pendente;
   if (pend && pend.atacanteId === menuTokenId) {
+    if (pend.aguardando !== "mira") {
+      return `<section class="cartao menu-token">${cabecalho}
+        <p>Aguardando reação do alvo de <b>${esc(pend.rotulo)}</b>…</p>
+        <div class="linha menu-rodape"><button data-acao="mira-cancelar">Cancelar</button></div>
+      </section>`;
+    }
+    // Primário: clicar no alvo no mapa com a ferramenta de combate.
+    // Plano B: escolher o alvo aqui no menu (mesma transição mira→reação).
+    const alvos = oponentesDoMenu(c.grupo)
+      .map((o) => {
+        const distancia = grade.temGrade && o.posicao
+          ? distanciaEntreTokens(origem, o.posicao, grade.dpi, grade.tipo)
+          : null;
+        const fora = distancia !== null && pend.alcanceMaxQ !== undefined
+          && !distanciaDentroDoAlcance(distancia, pend.alcanceMaxQ);
+        return { ...o, distancia, fora };
+      })
+      .sort((a, b) => (a.distancia ?? 0) - (b.distancia ?? 0));
     return `<section class="cartao menu-token">${cabecalho}
-      <p>${pend.aguardando === "mira"
-        ? `◎ <b>${esc(pend.rotulo)}</b>: clique no token alvo no mapa${pend.areaRaioQ ? ` (área de ${pend.areaRaioQ}q a partir dele)` : ""}.`
-        : `Aguardando reação do alvo de <b>${esc(pend.rotulo)}</b>…`}</p>
+      <p>◎ <b>${esc(pend.rotulo)}</b>: clique no token alvo no mapa${pend.areaRaioQ ? ` (área de ${pend.areaRaioQ}q a partir dele)` : ""} ou escolha abaixo. Nada é cobrado até a resolução.</p>
+      <div class="menu-opcoes">
+        ${alvos.map((o) => `<button data-acao="mira-escolher-alvo" data-id="${esc(o.combatente.tokenId)}" ${o.fora ? "disabled" : ""}>◎ ${esc(o.combatente.nome)}${o.distancia !== null ? ` <span class="nota">${formatarEspacos(o.distancia)} espaço(s)${o.fora ? " · fora do alcance" : ""}</span>` : ""}</button>`).join("")}
+      </div>
       <div class="linha menu-rodape"><button data-acao="mira-cancelar">Cancelar</button></div>
     </section>`;
   }
@@ -556,7 +602,6 @@ function viewMenuToken(): string {
   }
 
   if (!menuCategoria) {
-    const temAtaque = armas.length > 0;
     return `<section class="cartao menu-token">${cabecalho}
       <div class="menu-opcoes">
         <button data-acao="menu-cat" data-valor="acoes">Ações</button>
@@ -565,7 +610,7 @@ function viewMenuToken(): string {
         <button data-acao="menu-mover" ${f.pa + f.par > 0 ? "" : "disabled"}>Movimento (6q)</button>
         ${talentosSoltos.length ? `<button data-acao="menu-cat" data-valor="talentos">Talentos</button>` : ""}
       </div>
-      ${!temAtaque && grade.temGrade ? `<p class="nota">Sem alvo no alcance das armas equipadas: Atacar não aparece até se mover.</p>` : ""}
+      ${notaSemAtaque}
       ${rodape}</section>`;
   }
 
@@ -589,7 +634,6 @@ function viewMenuToken(): string {
 
   const tipo = menuCategoria === "complexas" ? "complexa" : "acao";
   const acoes = ACOES.filter((a) => a.tipo === tipo && a.nome !== "Mover").filter((a) => {
-    if (a.nome === "Atacar") return armas.length > 0;
     if (a.nome === "Manobra de Combate") return opcaoDentroDoAlcance("Adjacente", origem, oponentes, grade.dpi, grade.temGrade, grade.tipo);
     return true;
   });
@@ -597,12 +641,16 @@ function viewMenuToken(): string {
     <label class="campo-inline">CD do teste <input id="cd-teste" type="number" value="${cdTeste}"></label>
     <div class="menu-opcoes">
       ${acoes.map((a) => {
-        const sub = a.nome === "Atacar"
-          ? armas.map((arma) => `<button class="submenu" data-acao="menu-atacar" data-id="${arma.id}">↳ ${esc(arma.nome)} <span class="nota">d${arma.dadoDano} · ${esc(arma.alcance ?? "")}</span></button>`).join("")
-          : "";
         const tals = talentosDaAcao(a.nome).map((t) =>
           `<button class="submenu" data-acao="menu-talento" data-id="${t.id}">↳ ${esc(t.nome)} <span class="nota">${esc(rotuloCustoTalento(t))}</span></button>`).join("");
-        return `<button data-acao="menu-acao" data-nome="${esc(a.nome)}">${esc(a.nome)} <span class="nota">${esc(a.custo)}${a.teste ? ` · ${esc(a.teste)}` : ""}</span></button>${sub}${tals}`;
+        if (a.nome === "Atacar") {
+          // Atacar NUNCA é ação genérica: o botão é atalho para a arma e
+          // abre a mira (sem cobrar PA). Sem arma no alcance, fica visível
+          // desabilitado com o motivo e o botão de equipar — sem sumir.
+          const sub = armas.map((arma) => `<button class="submenu" data-acao="menu-atacar" data-id="${arma.id}">↳ ${esc(arma.nome)} <span class="nota">d${arma.dadoDano} · ${esc(arma.alcance ?? "")}</span></button>`).join("");
+          return `<button data-acao="menu-atacar-geral" ${armas.length ? "" : "disabled"}>Atacar <span class="nota">1 PA · mira no alvo</span></button>${sub}${armas.length ? "" : notaSemAtaque}${tals}`;
+        }
+        return `<button data-acao="menu-acao" data-nome="${esc(a.nome)}">${esc(a.nome)} <span class="nota">${esc(a.custo)}${a.teste ? ` · ${esc(a.teste)}` : ""}</span></button>${tals}`;
       }).join("")}
     </div>${rodape}</section>`;
 }
@@ -646,15 +694,31 @@ async function talvezEncerrarPorPa(tokenId: string) {
   return false;
 }
 
-async function iniciarMira(p: Omit<AcaoPendente, "id" | "aguardando" | "alvoIds" | "resolvidos" | "donoId" | "donoNome" | "criadaEm">) {
-  const pendente: AcaoPendente = {
-    ...p, id: novoId("pend"), aguardando: "mira", alvoIds: [], resolvidos: [],
-    donoId: OBR.isAvailable ? OBR.player.id : "demo",
-    donoNome: OBR.isAvailable ? await OBR.player.getName().catch(() => undefined) : "demo",
-    criadaEm: Date.now(),
-  };
+/** Abre a mira: grava o pendente aguardando alvo, sem cobrar custo algum. */
+async function iniciarPendente(pendente: AcaoPendente) {
+  pendente.donoId = OBR.isAvailable ? OBR.player.id : "demo";
+  pendente.donoNome = OBR.isAvailable
+    ? await OBR.player.getName().catch(() => undefined) : "demo";
+  pendente.criadaEm = Date.now();
+  aviso = "";
   await salvarCombate("iniciar a mira da ação", (c) => { c.pendente = pendente; c.alvosIds = []; });
   menuCategoria = null; render();
+}
+
+async function iniciarMira(p: Omit<AcaoPendente, "id" | "aguardando" | "alvoIds" | "resolvidos" | "donoId" | "donoNome" | "criadaEm">) {
+  await iniciarPendente({
+    ...p, id: novoId("pend"), aguardando: "mira", alvoIds: [], resolvidos: [],
+  });
+}
+
+/** Atacar com a arma escolhida: abre a mira, sem cobrar PA (custo na resolução). */
+async function atacarComArma(arma: Equipamento) {
+  if (!menuTokenId) return;
+  const tok = tokens.find((x) => x.id === menuTokenId);
+  if (!tok?.ficha) return;
+  if (tok.ficha.pa < 1) { aviso = "Sem PA para atacar."; render(); return; }
+  const repetiu = (combatenteDoMenu()?.repetidas ?? []).includes("Atacar");
+  await iniciarPendente(pendenteDeAtaque(menuTokenId, arma, repetiu));
 }
 
 async function cancelarPendente(voltarMenu: boolean) {
@@ -671,21 +735,16 @@ async function cancelarPendente(voltarMenu: boolean) {
 /** Resolve a ação pendente contra o alvo atual (defesa escolhida ou crítico). */
 async function resolverPendente(defesa: Defesa, talentoReacaoId?: string, criticoEscolha?: "impacto" | "abertura") {
   const p = combate.pendente;
-  if (!p || !reacaoTokenId) return;
+  // Só resolve depois da mira: pendente aguardando alvo não rola nem cobra.
+  if (!p || !reacaoTokenId || p.aguardando === "mira" || !p.alvoIds.includes(reacaoTokenId)) return;
   tokens = await estado.listarTokens();
   const atacanteTok = tokens.find((x) => x.id === p.atacanteId);
   const alvoTok = tokens.find((x) => x.id === reacaoTokenId);
   if (!atacanteTok?.ficha || !alvoTok?.ficha) { await cancelarPendente(false); return; }
   const atacante = structuredClone(atacanteTok.ficha);
-  // Custos do atacante cobrados uma única vez (área resolve vários alvos).
-  if (!p.custosCobrados) {
-    if (p.tipo === "ataque") atacante.pa = Math.max(0, atacante.pa - 1);
-    else {
-      const tal = atacante.talentos.find((x) => x.id === p.talentoId);
-      atacante.pm.atual = Math.max(0, atacante.pm.atual - p.custoPm);
-      if (tal) { atacante.pa = Math.max(0, atacante.pa - tal.custoPa); atacante.par = Math.max(0, atacante.par - tal.custoPar); }
-    }
-  }
+  // Custos do atacante cobrados uma única vez, só na resolução
+  // (área resolve vários alvos sem cobrar de novo).
+  cobrarCustoPendente(atacante, p);
   const talentoReacao = talentoReacaoId ? alvoTok.ficha.talentos.find((x) => x.id === talentoReacaoId) : undefined;
   const saida = resolverAtaque({
     atacante, alvo: alvoTok.ficha, atributo: p.atributo, degrauBase: p.degrauBase,
@@ -1037,15 +1096,49 @@ async function acao(b: HTMLButtonElement) {
     case "menu-atacar": {
       if (!menuTokenId) return;
       const tok = tokens.find((x) => x.id === menuTokenId); if (!tok?.ficha) return;
-      const arma = tok.ficha.equipamentos.find((e) => e.id === b.dataset.id);
-      if (!arma?.dadoDano || tok.ficha.pa < 1) { aviso = "Sem PA para atacar."; render(); return; }
-      const c = combatenteDoMenu();
-      const repetiu = (c?.repetidas ?? []).includes("Atacar");
-      await iniciarMira({
-        tipo: "ataque", atacanteId: menuTokenId, rotulo: `Atacar com ${arma.nome}`,
-        atributo: arma.atributo ?? "FOR", dadoDano: arma.dadoDano, areaRaioQ: 0,
-        degrauBase: repetiu ? -1 : 0, custoPm: 0,
+      const arma = tok.ficha.equipamentos.find((e) => e.id === b.dataset.id && e.kind === "arma");
+      if (!arma) { aviso = "Arma não encontrada na ficha."; render(); return; }
+      await atacarComArma(arma);
+      return;
+    }
+    case "menu-atacar-geral": {
+      // Botão "Atacar": atalho para a arma no alcance. Nunca cai na ação
+      // genérica que gastava PA sem mira (causa raiz v0.4.1).
+      if (!menuTokenId) return;
+      const tok = tokens.find((x) => x.id === menuTokenId); if (!tok?.ficha) return;
+      const c = combatenteDoMenu(); if (!c) return;
+      const diag = diagnosticarAtaque(
+        tok.ficha, posicaoDoToken(tok) ?? { x: 0, y: 0 }, posicoesOponentes(c.grupo), grade,
+      );
+      const escolha = armaDoBotaoGenerico(diag);
+      if ("erro" in escolha) { aviso = escolha.erro; render(); return; }
+      await atacarComArma(escolha.arma);
+      return;
+    }
+    case "equipar-arma-menu": {
+      if (!menuTokenId) return;
+      await estado.atualizarFicha(menuTokenId, "equipar a arma", (f) => {
+        const arma = f.equipamentos.find((e) => e.id === b.dataset.id);
+        if (arma) arma.equipado = true;
       });
+      aviso = "";
+      await recarregar();
+      return;
+    }
+    case "mira-escolher-alvo": {
+      // Plano B da mira: alvo escolhido no menu, mesma transição do clique
+      // no mapa — pendente vira reação, ◎ aparece, menu de reação abre.
+      const alvoId = b.dataset.id!;
+      let erro: string | null = null;
+      await salvarCombate("escolher o alvo da ação", (c) => {
+        const r = escolherAlvoPendente(c, alvoId, posicoesCombatentes(), grade);
+        erro = r.erro;
+        if (!r.erro) Object.assign(c, r.estado);
+      });
+      if (erro) { aviso = erro; render(); return; }
+      aviso = "";
+      if (OBR.isAvailable) location.search = buscaComVersao({ reacao: alvoId });
+      else render();
       return;
     }
     case "mira-cancelar":
@@ -1066,6 +1159,18 @@ async function acao(b: HTMLButtonElement) {
       if (!menuTokenId) return;
       const tok = tokens.find((x) => x.id === menuTokenId); if (!tok?.ficha) return;
       const nomeAcao = b.dataset.nome!;
+      // Defesa em profundidade: Atacar jamais é ação genérica, mesmo se um
+      // botão antigo/cacheado mandar menu-acao — vira mira com a arma.
+      if (nomeAcao === "Atacar") {
+        const c = combatenteDoMenu(); if (!c) return;
+        const diag = diagnosticarAtaque(
+          tok.ficha, posicaoDoToken(tok) ?? { x: 0, y: 0 }, posicoesOponentes(c.grupo), grade,
+        );
+        const escolha = armaDoBotaoGenerico(diag);
+        if ("erro" in escolha) { aviso = escolha.erro; render(); return; }
+        await atacarComArma(escolha.arma);
+        return;
+      }
       const cfg = ACOES.find((a) => a.nome === nomeAcao); if (!cfg) return;
       const f = structuredClone(tok.ficha);
       // custo: complexa 2 PA (ou 1 PA + 1 PAr); ação 1 PA; reação 1 PAr ou 1 PA

@@ -25,6 +25,8 @@ export interface TokenInfo {
   nome: string;
   ficha: Ficha | null;
   posicao?: { x: number; y: number };
+  /** Raio do token em espaços da grade (0.5 = 1 espaço; 1 = 2×2). */
+  raioEspacos?: number;
 }
 
 export interface GradeInfo { dpi: number; temGrade: boolean; tipo: TipoGrade }

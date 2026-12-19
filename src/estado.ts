@@ -14,6 +14,27 @@ import { adicionarAoGrupo } from "./combate-logic";
 export { ErroEstado, carregarInicial, descreverErro } from "./estado-core";
 export type { Estado, GradeInfo, TokenInfo };
 
+/**
+ * Raio do token em espaços: imagem (largura/altura ÷ dpi da imagem) vezes a
+ * escala do item. Token 1×1 = 0.5; token grande encostado tem centro longe,
+ * e o alcance precisa descontar isso (ver distanciaEntreTokens).
+ */
+export function raioEspacosDoItem(item: {
+  scale?: { x: number; y: number };
+  image?: { width: number; height: number };
+  grid?: { dpi: number };
+}): number {
+  const escalaX = Math.abs(item.scale?.x ?? 1) || 1;
+  const escalaY = Math.abs(item.scale?.y ?? 1) || 1;
+  const dpiImagem = item.grid?.dpi;
+  if (item.image && dpiImagem && dpiImagem > 0) {
+    const largura = (item.image.width / dpiImagem) * escalaX;
+    const altura = (item.image.height / dpiImagem) * escalaY;
+    return Math.max(0.5, Math.max(largura, altura) / 2);
+  }
+  return Math.max(0.5, Math.max(escalaX, escalaY) / 2);
+}
+
 function depsOwlbear(): DepsEstado {
   return {
     lerMetadadosSala: async () => (await OBR.room.getMetadata()) as Record<string, unknown>,
@@ -55,6 +76,7 @@ class ObrEstado extends EstadoCompartilhado {
       nome: i.name,
       ficha: normalizarFicha(i.metadata[FICHA_KEY], i.name),
       posicao: { x: i.position.x, y: i.position.y },
+      raioEspacos: raioEspacosDoItem(i as Parameters<typeof raioEspacosDoItem>[0]),
     }));
   }
 
@@ -67,12 +89,14 @@ class ObrEstado extends EstadoCompartilhado {
     // Mesmo padrão do background: cada leitura da grade tem fallback,
     // para cena não pronta nunca derrubar quem só quer abrir o painel.
     const [dpi, opacidade, tipo] = await Promise.all([
-      OBR.scene.grid.getDpi().catch(() => 150),
+      OBR.scene.grid.getDpi().catch(() => null),
       OBR.scene.grid.getOpacity().catch(() => 1),
       OBR.scene.grid.getType().catch(() => "SQUARE" as GradeInfo["tipo"]),
     ]);
-    // Grade desligada no Owlbear = opacidade 0; aí o menu não filtra por alcance.
-    return { dpi: dpi || 150, temGrade: opacidade > 0, tipo };
+    // Grade desligada no Owlbear = opacidade 0; aí o menu não filtra por
+    // alcance. Dpi ilegível também não filtra: chutar 150 numa cena com
+    // outro dpi escondia Atacar com alvo adjacente (sintoma v0.4.1).
+    return { dpi: dpi || 150, temGrade: opacidade > 0 && !!dpi, tipo };
   }
 
   override onCombateChange(cb: (c: EstadoCombate) => void): void {
