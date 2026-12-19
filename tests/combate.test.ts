@@ -94,7 +94,7 @@ test("terminologia: Ameaças, nunca Inimigos; chat de fim de turno", () => {
 });
 
 import { distanciaEspacos, opcaoDentroDoAlcance as opcaoAlc, pontosAura, posicaoParaAxial } from "../src/combate-logic.ts";
-import { comVersao, VERSAO_QUERY } from "../src/versao.ts";
+import { comVersao, VERSAO, VERSAO_QUERY } from "../src/versao.ts";
 
 test("hex vertical (ponta p/ cima): vizinhos distam 1, alcance em espaços", () => {
   const dpi = 150;
@@ -132,8 +132,8 @@ test("quadrada mantém Chebyshev; aura hex tem 6 lados orientados", () => {
 });
 
 test("cache-bust: comVersao acrescenta ?v= e preserva existente", () => {
-  assert.equal(VERSAO_QUERY, "040");
-  assert.match(comVersao("https://x.test/index.html", { menu: "abc" }), /\?v=040&menu=abc$/);
+  assert.equal(VERSAO_QUERY, VERSAO.replaceAll(".", ""));
+  assert.match(comVersao("https://x.test/index.html", { menu: "abc" }), new RegExp(`\\?v=${VERSAO_QUERY}&menu=abc$`));
   assert.match(comVersao("https://x.test/index.html?v=031"), /\?v=031$/);
 });
 

@@ -1,7 +1,7 @@
 // Adaptadores do estado compartilhado: Owlbear (metadados da sala/token) e
 // demo local fora do Owlbear. As operações nomeadas vivem em estado-core.ts.
 import OBR from "@owlbear-rodeo/sdk";
-import { EstadoCompartilhado, ErroEstado } from "./estado-core";
+import { EstadoCompartilhado, ErroEstado, descreverErro } from "./estado-core";
 import type { DepsEstado, Estado, GradeInfo, TokenInfo } from "./estado-core";
 import {
   CANAL_ROLAGENS, CHAT_KEY, CHAT_TETO, COMBATE_KEY, FICHA_KEY,
@@ -11,7 +11,7 @@ import {
 import type { EstadoCombate, EventoChat, Ficha, Grupo } from "./model";
 import { adicionarAoGrupo } from "./combate-logic";
 
-export { ErroEstado };
+export { ErroEstado, carregarInicial, descreverErro } from "./estado-core";
 export type { Estado, GradeInfo, TokenInfo };
 
 function depsOwlbear(): DepsEstado {
@@ -46,7 +46,10 @@ class ObrEstado extends EstadoCompartilhado {
   }
 
   override async listarTokens(): Promise<TokenInfo[]> {
-    const items = await OBR.scene.items.getItems((i) => i.layer === "CHARACTER" || i.layer === "MOUNT");
+    // Cena ainda não pronta rejeita com objeto cru do host; embrulha em
+    // erro legível. Quem chama (boot) trata e recarrega no onReadyChange.
+    const items = await OBR.scene.items.getItems((i) => i.layer === "CHARACTER" || i.layer === "MOUNT")
+      .catch((e) => { throw new ErroEstado(`listar tokens da cena: ${descreverErro(e)}`); });
     return items.map((i) => ({
       id: i.id,
       nome: i.name,
@@ -61,10 +64,12 @@ class ObrEstado extends EstadoCompartilhado {
   }
 
   override async getGrade(): Promise<GradeInfo> {
+    // Mesmo padrão do background: cada leitura da grade tem fallback,
+    // para cena não pronta nunca derrubar quem só quer abrir o painel.
     const [dpi, opacidade, tipo] = await Promise.all([
-      OBR.scene.grid.getDpi(),
-      OBR.scene.grid.getOpacity(),
-      OBR.scene.grid.getType(),
+      OBR.scene.grid.getDpi().catch(() => 150),
+      OBR.scene.grid.getOpacity().catch(() => 1),
+      OBR.scene.grid.getType().catch(() => "SQUARE" as GradeInfo["tipo"]),
     ]);
     // Grade desligada no Owlbear = opacidade 0; aí o menu não filtra por alcance.
     return { dpi: dpi || 150, temGrade: opacidade > 0, tipo };

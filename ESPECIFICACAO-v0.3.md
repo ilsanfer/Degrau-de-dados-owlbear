@@ -223,3 +223,12 @@ Estimativa 5–10% do limite semanal (uso em 24% em 2026-12-19, reset 25/12 09:1
 - Processo de versão (Ilbert 2026-12-19): a cada nova versão, apagar a sala de teste, criar nova e reinserir o plugin atualizado, para não carregar bugs/cache de versão anterior. Recriar cenas/tokens de teste na sala nova.
 - v0.3.3: clique no token robusto (player+party onChange, polling 700ms em combate, diagnóstico de seleção ignorada com motivo) + plano B "Agir — Degraus de Dados" no botão direito (insere na iniciativa pelo tipo da ficha e abre o menu; fora de combate abre a ficha).
 - v0.3.4: ferramenta de combate própria (OBR.tool + modo com onToolClick) captura clique no mapa durante o combate — token viável abre menu, clique fora devolve exclamações, mira usa o mesmo clique; ativa ao iniciar combate e volta à ferramenta anterior ao encerrar. Agir (botão direito) força abertura do menu com retry. Microfunções no botão direito (Ilbert 2026-12-19): Adicionar aos Aliados/Ameaças com seleção múltipla da ferramenta de seleção natural, Criar ficha direto no token.
+
+## Protocolo de verificação e limpeza (definido pelo Ilbert em 2026-12-19)
+Toda nova versão da extensão, antes de publicar:
+1. Auditoria de resquícios: código morto, caminhos redundantes para o mesmo fim, diagnósticos de depuração, estado que pode ficar preso, listeners duplicados, silêncio como estratégia de erro.
+2. Pesquisar como extensões existentes resolvem o problema antes de inventar caminho novo; preferir caminho comprovado a tentativa e erro.
+3. Um caminho primário + um plano B por função; remover o resto.
+4. Testes verdes sem testar código morto; build verde; bump de versão pelo comando único.
+5. Publicar e testar pelo processo: apagar sala de teste, criar sala nova, instalar só o plugin atualizado, combate simulado 2 aliados × 4 lacaios alinhados nos espaços, relatório do que funciona/não funciona.
+6. Plugins de suporte só comandados pelo nosso (ex.: Dice+ para dados 3D), nunca interface paralela para o usuário abrir; sempre com fallback interno.

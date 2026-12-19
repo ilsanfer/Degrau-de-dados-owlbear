@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { EstadoCompartilhado } from "../src/estado-core.ts";
-import type { DepsEstado } from "../src/estado-core.ts";
+import { EstadoCompartilhado, carregarInicial, descreverErro } from "../src/estado-core.ts";
+import type { DepsEstado, Estado } from "../src/estado-core.ts";
 import { CHAT_KEY, COMBATE_KEY, FICHA_KEY, combatePadrao, fichaPadrao } from "../src/model.ts";
 
 /** Backend falso em memória: simula os metadados compartilhados da sala. */
@@ -103,4 +103,54 @@ test("adicionarCombatentes e limparPendente são operações nomeadas sobre o fr
   assert.equal(limpo.pendente, null);
   assert.deepEqual(limpo.alvosIds, []);
   assert.equal(limpo.combatentes.length, 2);
+});
+
+// Regressão v0.4.0: painel abria com "[object Object]" e nenhum token,
+// mesmo com tokens na cena — boot sequencial morria na primeira leitura
+// que rejeitava (objeto cru do host Owlbear, não Error).
+test("descreverErro traduz objeto cru do SDK, nunca [object Object]", () => {
+  assert.equal(descreverErro(new Error("boom")), "boom");
+  assert.equal(descreverErro({ message: "Scene not ready" }), "Scene not ready");
+  assert.equal(descreverErro({ name: "SceneError", code: "NOT_READY" }), "SceneError · NOT_READY");
+  assert.match(descreverErro({ detalhe: 42 }), /detalhe/);
+  assert.doesNotMatch(descreverErro({}), /object Object/);
+  assert.doesNotMatch(descreverErro(null), /object Object/);
+});
+
+test("carregarInicial lista tokens mesmo se grade/combate rejeitarem (v0.4.0)", async () => {
+  const estado = {
+    demo: false,
+    ehGM: async () => true,
+    getGrade: async () => { throw { message: "Scene not ready" }; },
+    getCombate: async () => { throw { code: "ROOM_ERROR" }; },
+    getChat: async () => [],
+    listarTokens: async () => [
+      { id: "pj1", nome: "Fighter", ficha: null },
+      { id: "lac1", nome: "Lacaio 1", ficha: null },
+    ],
+  } as unknown as Estado;
+  const carga = await carregarInicial(estado);
+  assert.deepEqual(carga.tokens.map((t) => t.id), ["pj1", "lac1"]);
+  assert.equal(carga.ehGM, true);
+  assert.deepEqual(carga.grade, { dpi: 150, temGrade: true, tipo: "SQUARE" });
+  assert.equal(carga.combate.ativo, false);
+  assert.equal(carga.erros.length, 2);
+  assert.match(carga.erros.join(" "), /Scene not ready/);
+  assert.doesNotMatch(carga.erros.join(" "), /object Object/);
+});
+
+test("carregarInicial sem falhas não gera erros e preserva valores", async () => {
+  const estado = {
+    demo: false,
+    ehGM: async () => false,
+    getGrade: async () => ({ dpi: 200, temGrade: false, tipo: "HEX_VERTICAL" }),
+    getCombate: async () => ({ ...combatePadrao(), ativo: true, rodada: 2 }),
+    getChat: async () => [{ id: "e1", quando: 1, tipo: "sistema", texto: "oi" }],
+    listarTokens: async () => [],
+  } as unknown as Estado;
+  const carga = await carregarInicial(estado);
+  assert.deepEqual(carga.erros, []);
+  assert.equal(carga.grade.dpi, 200);
+  assert.equal(carga.combate.rodada, 2);
+  assert.equal(carga.chat.length, 1);
 });

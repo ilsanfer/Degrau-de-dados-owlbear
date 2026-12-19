@@ -4,7 +4,7 @@ import { ROTULO_GRAU, dadosDoDegrau, deteriorarRiqueza, modificador, rolarDado, 
 import { ATRIBUTOS, Atributo, Combatente, Equipamento, EstadoCombate, Ficha, Grupo, Talento, combatePadrao, equipamentoDoKit, fichaInvocado, marcasSangrando, novoId, talentoVazio } from "./model";
 import { ACOES, ANCESTRALIDADES, CATEGORIAS, CategoriaAmeaca, KITS, MODULOS_ARMA, MODULOS_ARMADURA, MODULOS_ESCUDO, ORIGENS, PROFISSOES, REGRAS, pvPmMaximos } from "./config";
 import { RascunhoCriacao, construirFicha, rascunhoPadrao, validarCriacao } from "./criacao";
-import { Estado, GradeInfo, TokenInfo, criarEstado } from "./estado";
+import { Estado, GradeInfo, TokenInfo, carregarInicial, criarEstado, descreverErro } from "./estado";
 import { abrirMenuToken, fecharMenuToken } from "./menu-token";
 import { aplicarFolegoMax, encerrarTurnoEstado, gastarMovimento, opcaoDentroDoAlcance, paParMaximos, rotuloGrupo, textoFimTurno } from "./combate-logic";
 import { CONDICOES_CFG } from "./config";
@@ -54,6 +54,7 @@ function fmtMod(m: number): string { return m >= 0 ? `+${m}` : `${m}`; }
 async function recarregar() {
   tokens = await estado.listarTokens();
   if (!selecionadoId && tokens.length) selecionadoId = tokens[0].id;
+  if (tokens.length && aviso.startsWith("Parte do painel")) aviso = "";
   render();
 }
 async function salvarFichaAtual(mut: (f: Ficha) => void) {
@@ -815,7 +816,7 @@ function bind() {
   app.querySelectorAll<HTMLButtonElement>("[data-acao]").forEach((b) => b.addEventListener("click", () => {
     void acao(b).catch((e) => {
       console.error("[Degraus] ação falhou", e);
-      aviso = e instanceof Error ? e.message : String(e);
+      aviso = descreverErro(e);
       render();
     });
   }));
@@ -1196,10 +1197,10 @@ function editandoCampo(): boolean {
 
 async function boot() {
   render(); // esqueleto imediato: popover nunca abre cinza em branco
-  ehGM = await estado.ehGM();
-  grade = await estado.getGrade();
-  combate = await estado.getCombate();
-  chat = await estado.getChat();
+  // Ouvintes primeiro: se a cena ainda não estiver pronta na carga inicial,
+  // o onReadyChange (dentro de onTokensChange) recarrega os tokens depois.
+  // Na v0.4.0 os ouvintes só registravam após leituras sequenciais que
+  // podiam rejeitar — painel vazio e sem retry, mesmo recarregando.
   estado.onCombateChange((c) => { combate = c; if (!editandoCampo()) render(); });
   estado.onChatChange((c) => { chat = c; if (!editandoCampo()) render(); });
   estado.onTokensChange(() => void recarregar().catch((e) => console.warn("[Degraus] recarregar tokens falhou", e)));
@@ -1213,7 +1214,20 @@ async function boot() {
       }
     });
   }
-  await recarregar();
+  // Carga inicial tolerante a falha parcial: tokens aparecem mesmo se a
+  // grade/combate/chat falharem (e vice-versa); falha vira aviso legível.
+  const carga = await carregarInicial(estado);
+  ehGM = carga.ehGM;
+  grade = carga.grade;
+  combate = carga.combate;
+  chat = carga.chat;
+  tokens = carga.tokens;
+  if (!selecionadoId && tokens.length) selecionadoId = tokens[0].id;
+  if (carga.erros.length) {
+    console.warn("[Degraus] carga inicial parcial:", carga.erros);
+    aviso = `Parte do painel não carregou (${carga.erros.join("; ")}). Se a cena acabou de abrir, aguarde um instante.`;
+  }
+  render();
   // Sangrando cobra PV no início do turno de quem vai agir (uma vez por rodada).
   if (menuTokenId && combate.ativo && combate.agindoId === menuTokenId) {
     const quem = combate.combatentes.find((c) => c.tokenId === menuTokenId);
@@ -1235,7 +1249,7 @@ async function bootSeguro() {
     await boot();
   } catch (e) {
     console.error("[Degraus] falha ao abrir o painel", e);
-    aviso = `Falha ao abrir o painel: ${e instanceof Error ? e.message : String(e)}`;
+    aviso = `Falha ao abrir o painel: ${descreverErro(e)}`;
     render();
   }
 }

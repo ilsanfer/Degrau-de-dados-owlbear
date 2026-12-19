@@ -31,6 +31,64 @@ export interface GradeInfo { dpi: number; temGrade: boolean; tipo: TipoGrade }
 
 export class ErroEstado extends Error {}
 
+/**
+ * Descreve um erro qualquer de forma legível. O SDK do Owlbear rejeita
+ * promessas com o objeto cru vindo do host (não é Error), então
+ * String(e) vira "[object Object]" — foi o sintoma da regressão v0.4.0.
+ */
+export function descreverErro(e: unknown): string {
+  if (e instanceof Error) return e.message || e.name;
+  if (typeof e === "string") return e;
+  if (e && typeof e === "object") {
+    const o = e as Record<string, unknown>;
+    const partes = [o.message, o.name, o.code, o.error]
+      .filter((v): v is string => typeof v === "string" && v.length > 0);
+    if (partes.length) return [...new Set(partes)].join(" · ");
+    try {
+      const json = JSON.stringify(e);
+      if (json && json !== "{}") return json;
+    } catch { /* objeto circular: cai para o genérico */ }
+  }
+  return "erro desconhecido (veja o console)";
+}
+
+export const GRADE_PADRAO: GradeInfo = { dpi: 150, temGrade: true, tipo: "SQUARE" };
+
+export interface CargaInicial {
+  ehGM: boolean;
+  grade: GradeInfo;
+  combate: EstadoCombate;
+  chat: EventoChat[];
+  tokens: TokenInfo[];
+  /** Falhas parciais já descritas; vazio = carregou tudo. */
+  erros: string[];
+}
+
+/**
+ * Carga inicial do painel: cada leitura é independente e uma falha não
+ * derruba as outras. Na v0.4.0 o boot era sequencial — se a grade (cena
+ * ainda não pronta) rejeitasse, os tokens nunca eram listados e o painel
+ * abria vazio com "[object Object]". Primário: carregar tudo em paralelo;
+ * plano B: fallback por item + erro descrito para o aviso.
+ */
+export async function carregarInicial(estado: Estado): Promise<CargaInicial> {
+  const rotulos = ["papel do jogador", "grade da cena", "combate", "chat", "tokens da cena"];
+  const [gm, grade, combate, chat, tokens] = await Promise.allSettled([
+    estado.ehGM(), estado.getGrade(), estado.getCombate(), estado.getChat(), estado.listarTokens(),
+  ]);
+  const resultados = [gm, grade, combate, chat, tokens];
+  const erros = resultados.flatMap((r, i) =>
+    r.status === "rejected" ? [`${rotulos[i]}: ${descreverErro(r.reason)}`] : []);
+  return {
+    ehGM: gm.status === "fulfilled" ? gm.value : false,
+    grade: grade.status === "fulfilled" ? grade.value : { ...GRADE_PADRAO },
+    combate: combate.status === "fulfilled" ? combate.value : combatePadrao(),
+    chat: chat.status === "fulfilled" ? chat.value : [],
+    tokens: tokens.status === "fulfilled" ? tokens.value : [],
+    erros,
+  };
+}
+
 export interface Estado {
   demo: boolean;
   listarTokens(): Promise<TokenInfo[]>;
@@ -83,7 +141,7 @@ export class EstadoCompartilhado implements Estado {
     try {
       return await fn();
     } catch (e) {
-      const detalhe = e instanceof Error ? e.message : String(e);
+      const detalhe = descreverErro(e);
       console.error(`[Degraus] falha ao ${rotulo}:`, e);
       await this.deps.notificarErro(`Degraus: falha ao ${rotulo} (${detalhe}). Nada foi salvo.`).catch((erroAviso) => {
         console.error("[Degraus] nem a notificação de erro saiu:", erroAviso);
