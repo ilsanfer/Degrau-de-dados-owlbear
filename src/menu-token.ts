@@ -4,16 +4,23 @@ import OBR from "@owlbear-rodeo/sdk";
 import { urlPagina } from "./versao";
 
 export const MENU_TOKEN_ID = "com.degrausdedados/menu-token";
+export const REACAO_TOKEN_ID = "com.degrausdedados/reacao-token";
 
 /**
  * Abre o menu ancorado ao token; se a âncora falhar, abre no centro da tela.
  * `params` escolhe a tela: { menu: tokenId } ou { reacao: tokenId }.
+ * Menu e reação têm ids de popover distintos e abrir um fecha o outro:
+ * reabrir o MESMO id com URL nova pode manter a página antiga no Owlbear
+ * (reação abrindo na tela velha do menu, v0.4.2).
  * Retorna true se o popover confirmou a abertura.
  */
 export async function abrirMenuToken(
   tokenId: string, params: Record<string, string>,
 ): Promise<boolean> {
   const url = urlPagina("index.html", params);
+  const popoverId = params.reacao ? REACAO_TOKEN_ID : MENU_TOKEN_ID;
+  const outroId = params.reacao ? MENU_TOKEN_ID : REACAO_TOKEN_ID;
+  await OBR.popover.close(outroId).catch(() => undefined);
   const items = await OBR.scene.items.getItems((i) => i.id === tokenId).catch(() => []);
   const token = items[0];
   const tela = token
@@ -24,7 +31,7 @@ export async function abrirMenuToken(
   if (tela && Number.isFinite(tela.x) && Number.isFinite(tela.y)) {
     try {
       await OBR.popover.open({
-        id: MENU_TOKEN_ID, url, width: 310, height: 540,
+        id: popoverId, url, width: 310, height: 540,
         anchorReference: "POSITION",
         anchorPosition: { left: tela.x + 40, top: tela.y },
         anchorOrigin: { horizontal: "LEFT", vertical: "CENTER" },
@@ -42,7 +49,7 @@ export async function abrirMenuToken(
       OBR.viewport.getHeight().catch(() => 800),
     ]);
     await OBR.popover.open({
-      id: MENU_TOKEN_ID, url, width: 310, height: 540,
+      id: popoverId, url, width: 310, height: 540,
       anchorReference: "POSITION",
       anchorPosition: { left: Math.max(8, w / 2 - 155), top: Math.max(8, h / 2 - 270) },
       anchorOrigin: { horizontal: "LEFT", vertical: "TOP" },
@@ -56,6 +63,12 @@ export async function abrirMenuToken(
   }
 }
 
+/** Fecha menu e reação: o Fechar nunca depende de saber qual está aberto. */
 export async function fecharMenuToken(): Promise<void> {
-  await OBR.popover.close(MENU_TOKEN_ID).catch(() => undefined);
+  await Promise.all([
+    OBR.popover.close(MENU_TOKEN_ID).catch((e) =>
+      console.warn("[Degraus] fechar popover do menu falhou", e)),
+    OBR.popover.close(REACAO_TOKEN_ID).catch((e) =>
+      console.warn("[Degraus] fechar popover da reação falhou", e)),
+  ]);
 }

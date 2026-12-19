@@ -4,8 +4,8 @@
 // extensão carrega ?v=<versão sem pontos>; SUBIR esta constante (e as queries
 // do public/manifest.json) a cada release. Assets JS/CSS do Vite já têm hash
 // no nome, então não precisam de query.
-export const VERSAO = "0.4.2";
-export const VERSAO_QUERY = "042";
+export const VERSAO = "0.4.3";
+export const VERSAO_QUERY = "043";
 export const URL_PUBLICADA = "https://ilsanfer.github.io/Degrau-de-dados-owlbear/index.html";
 
 /** Acrescenta ?v=NNN (preservando um v já presente) e parâmetros extras. */
@@ -32,12 +32,4 @@ export function urlPagina(pagina: string, params?: Record<string, string>): stri
   } catch { /* cai para a publicada */ }
   const publicada = new URL(pagina, URL_PUBLICADA);
   return comVersao(publicada.toString(), params);
-}
-
-/** Query string para navegar na própria página sem perder o ?v=. */
-export function buscaComVersao(params: Record<string, string>): string {
-  const atual = new URLSearchParams(location.search);
-  const nova = new URLSearchParams(params);
-  nova.set("v", atual.get("v") ?? VERSAO_QUERY);
-  return `?${nova.toString()}`;
 }

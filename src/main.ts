@@ -12,7 +12,7 @@ import { armaDoBotaoGenerico, cobrarCustoPendente, diagnosticarAtaque, escolherA
 import { CONDICOES_CFG } from "./config";
 import { AcaoPendente, EventoChat } from "./model";
 import { aplicarSangramento, bloqueiosGratuitos, dadoBloqueio, dadoDanoDoTalento, raioAreaQuadrados, resolverAtaque, Defesa } from "./resolucao";
-import { buscaComVersao } from "./versao";
+import { aguardarReacaoPronta, diagnosticarReacao } from "./reacao-logic";
 
 // Painel: ficha (criação guiada = a própria ficha), iniciativa, chat da mesa
 // e bastidores. O menu do token e o menu de reação são o mesmo painel aberto
@@ -36,8 +36,15 @@ let aviso = "";
 let rascunho: RascunhoCriacao | null = null;
 let rascunhoTokenId: string | null = null;
 let errosCriacao: Record<string, string> = {};
-const menuTokenId = params.get("menu");
-const reacaoTokenId = params.get("reacao");
+// Tela do popover é estado em memória, NUNCA navegação: recarregar o
+// iframe por dentro (location.search) deixava a nova instância presa no
+// esqueleto inicial — reação dizia "Nenhuma reação pendente." com a
+// pendente gravada e o Fechar morto (v0.4.2). Transições menu↔reação
+// trocam estas variáveis e renderizam na mesma página viva.
+let menuTokenId = params.get("menu");
+let reacaoTokenId = params.get("reacao");
+/** true enquanto a reação ainda relê o estado fresco ao abrir. */
+let carregandoReacao = !!reacaoTokenId;
 let abaAtual: "ficha" | "iniciativa" | "chat" | "bastidores" = params.get("aba") === "iniciativa" ? "iniciativa" : "ficha";
 let menuCategoria: string | null = null;
 let grade: GradeInfo = { dpi: 150, temGrade: true, tipo: "SQUARE" };
@@ -52,6 +59,55 @@ function esc(s: unknown): string {
   return String(s ?? "").replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;");
 }
 function selecionado(): TokenInfo | null { return tokens.find((t) => t.id === selecionadoId) ?? tokens[0] ?? null; }
+
+/** Troca a tela do popover sem recarregar a página (ver menuTokenId). */
+function mostrarTela(tela: { menu: string } | { reacao: string }) {
+  menuTokenId = "menu" in tela ? tela.menu : null;
+  reacaoTokenId = "reacao" in tela ? tela.reacao : null;
+  carregandoReacao = false;
+  menuCategoria = null;
+  // URL acompanha sem navegar: recarregar manualmente cai na mesma tela.
+  try {
+    const url = new URL(location.href);
+    url.searchParams.delete("menu");
+    url.searchParams.delete("reacao");
+    if (menuTokenId) url.searchParams.set("menu", menuTokenId);
+    if (reacaoTokenId) url.searchParams.set("reacao", reacaoTokenId);
+    history.replaceState(null, "", url);
+  } catch { /* URL estranha: a tela em memória já trocou */ }
+  render();
+}
+
+/**
+ * Reação aberta de fora (ferramenta/Agir/painel): relê combate e tokens
+ * frescos com retry curto até a pendente ficar visível, em vez de
+ * concluir "nenhuma reação" a partir do esqueleto inicial.
+ */
+async function sincronizarReacao() {
+  if (!reacaoTokenId) return;
+  const alvoId = reacaoTokenId;
+  carregandoReacao = true;
+  render();
+  try {
+    const leitura = await aguardarReacaoPronta(async () => {
+      const [combateFresco, tokensFrescos] = await Promise.all([
+        estado.getCombate(), estado.listarTokens(),
+      ]);
+      return { combate: combateFresco, tokens: tokensFrescos };
+    }, alvoId);
+    if (reacaoTokenId !== alvoId) return; // trocou de tela no meio
+    combate = leitura.combate;
+    tokens = leitura.tokens as TokenInfo[];
+  } catch (e) {
+    console.warn("[Degraus] reler a reação falhou", e);
+    aviso = `Não consegui reler a reação: ${descreverErro(e)}`;
+  } finally {
+    if (reacaoTokenId === alvoId) {
+      carregandoReacao = false;
+      render();
+    }
+  }
+}
 function fmtMod(m: number): string { return m >= 0 ? `+${m}` : `${m}`; }
 async function recarregar() {
   tokens = await estado.listarTokens();
@@ -389,6 +445,8 @@ function viewCombate(t: TokenInfo | null): string {
     </div>
     ${combate.pendente ? `<div class="aviso">
       Ação pendente: <b>${esc(combate.pendente.rotulo)}</b> aguardando ${esc(combate.pendente.aguardando)}${combate.pendente.donoNome ? ` · iniciada por ${esc(combate.pendente.donoNome)}` : ""}${combate.pendente.criadaEm ? ` · ${new Date(combate.pendente.criadaEm).toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" })}` : ""}.
+      ${combate.pendente.aguardando !== "mira" && combate.pendente.alvoIds.length
+        ? `<button class="primario" data-acao="abrir-reacao" data-id="${esc(combate.pendente.alvoIds.find((id) => !combate.pendente!.resolvidos.includes(id)) ?? combate.pendente.alvoIds[0])}">◎ Abrir reação</button>` : ""}
       ${ehGM ? `<button data-acao="destravar-pendente">Destravar (mestre)</button>` : `<span class="nota">Se travou, o mestre pode destravar aqui.</span>`}
     </div>` : ""}
     ${
@@ -431,15 +489,22 @@ function talentosReacao(f: Ficha): Talento[] {
 }
 
 function viewReacao(): string {
-  const p = combate.pendente;
+  const diag = diagnosticarReacao(combate, reacaoTokenId, tokens);
+  const p = diag.pendente;
   const alvoTok = tokens.find((x) => x.id === reacaoTokenId);
   const atacanteTok = p ? tokens.find((x) => x.id === p.atacanteId) : null;
-  if (!p || !alvoTok?.ficha || !atacanteTok?.ficha || p.aguardando === "mira"
-    || !p.alvoIds.includes(reacaoTokenId!)) {
-    return `<section class="cartao menu-token"><p class="vazio">${p?.aguardando === "mira"
-      ? "◎ Mira em andamento: escolha o alvo no mapa ou no menu do atacante."
-      : "Nenhuma reação pendente."}</p>
-      <button data-acao="reacao-fechar">Fechar</button></section>`;
+  if (!diag.pronta || !p || !alvoTok?.ficha || !atacanteTok?.ficha) {
+    // Enquanto relê o fresco, nunca afirma que não há reação.
+    if (carregandoReacao) {
+      return `<section class="cartao menu-token"><p class="vazio">◎ Carregando a reação…</p>
+        <button data-acao="reacao-fechar">Fechar</button></section>`;
+    }
+    return `<section class="cartao menu-token"><p class="vazio">${esc(diag.motivo ?? "Nenhuma reação pendente.")}</p>
+      ${aviso ? `<p class="aviso">${esc(aviso)}</p>` : ""}
+      <div class="linha">
+        <button data-acao="reacao-recarregar">Tentar de novo</button>
+        <button data-acao="reacao-fechar">Fechar</button>
+      </div></section>`;
   }
   const f = alvoTok.ficha;
   if (p.aguardando === "critico") {
@@ -725,8 +790,8 @@ async function cancelarPendente(voltarMenu: boolean) {
   const atacanteId = combate.pendente?.atacanteId;
   combate = await estado.limparPendente("cancelar a ação pendente");
   render();
-  if (voltarMenu && atacanteId && OBR.isAvailable && reacaoTokenId) {
-    location.search = buscaComVersao({ menu: atacanteId });
+  if (voltarMenu && atacanteId && reacaoTokenId) {
+    mostrarTela({ menu: atacanteId });
     return;
   }
   render();
@@ -734,9 +799,15 @@ async function cancelarPendente(voltarMenu: boolean) {
 
 /** Resolve a ação pendente contra o alvo atual (defesa escolhida ou crítico). */
 async function resolverPendente(defesa: Defesa, talentoReacaoId?: string, criticoEscolha?: "impacto" | "abertura") {
+  // Resolve sobre o estado fresco, nunca sobre a cópia local da tela.
+  combate = await estado.getCombate();
   const p = combate.pendente;
   // Só resolve depois da mira: pendente aguardando alvo não rola nem cobra.
-  if (!p || !reacaoTokenId || p.aguardando === "mira" || !p.alvoIds.includes(reacaoTokenId)) return;
+  if (!p || !reacaoTokenId || p.aguardando === "mira" || !p.alvoIds.includes(reacaoTokenId)) {
+    aviso = diagnosticarReacao(combate, reacaoTokenId, tokens).motivo ?? "Nenhuma reação pendente.";
+    render();
+    return;
+  }
   tokens = await estado.listarTokens();
   const atacanteTok = tokens.find((x) => x.id === p.atacanteId);
   const alvoTok = tokens.find((x) => x.id === reacaoTokenId);
@@ -775,14 +846,13 @@ async function resolverPendente(defesa: Defesa, talentoReacaoId?: string, critic
       c.pendente.aguardando = "reacao"; c.pendente.teste = undefined;
       c.alvosIds = restantes;
     });
-    location.search = buscaComVersao({ reacao: restantes[0] });
+    mostrarTela({ reacao: restantes[0] });
     return;
   }
   combate = await estado.limparPendente("concluir a ação pendente");
   await recarregar();
   const encerrou = await talvezEncerrarPorPa(p.atacanteId);
-  if (!encerrou && OBR.isAvailable) location.search = buscaComVersao({ menu: p.atacanteId });
-  else if (!encerrou) render();
+  if (!encerrou) mostrarTela({ menu: p.atacanteId });
 }
 
 async function marcarResultadoTeste(tokenId: string, acaoNome: string, falhou: boolean) {
@@ -1137,16 +1207,24 @@ async function acao(b: HTMLButtonElement) {
       });
       if (erro) { aviso = erro; render(); return; }
       aviso = "";
-      if (OBR.isAvailable) location.search = buscaComVersao({ reacao: alvoId });
-      else render();
+      // Mesma página viva: combate já veio fresco do salvarCombate e a
+      // tela de reação renderiza dele — sem recarregar o iframe.
+      tokens = await estado.listarTokens().catch(() => tokens);
+      mostrarTela({ reacao: alvoId });
       return;
     }
     case "mira-cancelar":
       await cancelarPendente(false); return;
     case "reacao-cancelar":
       await cancelarPendente(true); return;
+    case "reacao-recarregar":
+      aviso = "";
+      await sincronizarReacao();
+      return;
     case "reacao-fechar":
+      // Fecha os dois popovers (menu e reação); fora do Owlbear, volta ao painel.
       if (OBR.isAvailable) await fecharMenuToken();
+      else { reacaoTokenId = null; carregandoReacao = false; render(); }
       return;
     case "reacao-escolher":
       await resolverPendente(b.dataset.defesa as Defesa, b.dataset.id); return;
@@ -1260,6 +1338,14 @@ async function acao(b: HTMLButtonElement) {
       }
       return;
     }
+    case "abrir-reacao": {
+      const id = b.dataset.id!;
+      if (OBR.isAvailable && !(await abrirMenuToken(id, { reacao: id }))) {
+        aviso = "O menu de reação não abriu; tente Agir no botão direito do alvo.";
+        render();
+      }
+      return;
+    }
     case "destravar-pendente": {
       if (!ehGM || !combate.pendente) return;
       const rotulo = combate.pendente.rotulo;
@@ -1306,7 +1392,13 @@ async function boot() {
   // o onReadyChange (dentro de onTokensChange) recarrega os tokens depois.
   // Na v0.4.0 os ouvintes só registravam após leituras sequenciais que
   // podiam rejeitar — painel vazio e sem retry, mesmo recarregando.
-  estado.onCombateChange((c) => { combate = c; if (!editandoCampo()) render(); });
+  estado.onCombateChange((c) => {
+    combate = c;
+    if (reacaoTokenId && diagnosticarReacao(c, reacaoTokenId, tokens).pronta) {
+      carregandoReacao = false;
+    }
+    if (!editandoCampo()) render();
+  });
   estado.onChatChange((c) => { chat = c; if (!editandoCampo()) render(); });
   estado.onTokensChange(() => void recarregar().catch((e) => console.warn("[Degraus] recarregar tokens falhou", e)));
   // Seleção só sincroniza o painel com o token selecionado no mapa.
@@ -1333,6 +1425,14 @@ async function boot() {
     aviso = `Parte do painel não carregou (${carga.erros.join("; ")}). Se a cena acabou de abrir, aguarde um instante.`;
   }
   render();
+  // Reação aberta de fora: relê o fresco com retry antes de concluir
+  // que não há reação (a carga inicial pode ter vindo velha).
+  if (reacaoTokenId && !diagnosticarReacao(combate, reacaoTokenId, tokens).pronta) {
+    void sincronizarReacao();
+  } else {
+    carregandoReacao = false;
+    if (reacaoTokenId) render();
+  }
   // Sangrando cobra PV no início do turno de quem vai agir (uma vez por rodada).
   if (menuTokenId && combate.ativo && combate.agindoId === menuTokenId) {
     const quem = combate.combatentes.find((c) => c.tokenId === menuTokenId);

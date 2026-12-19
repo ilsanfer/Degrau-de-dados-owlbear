@@ -281,6 +281,20 @@ async function adicionarSelecionadosAoGrupo(
 async function agirPeloBotaoDireito(item: { id: string; name: string; metadata: Record<string, unknown> }) {
   const ficha = normalizarFicha(item.metadata[FICHA_KEY], item.name);
   const combate = await estado.getCombate();
+  // Recuperação da reação: Agir no alvo com pendente aguardando reação
+  // reabre o menu de reação (antes caía no "ação pendente" e não abria
+  // nada — v0.4.2); durante a mira, Agir num oponente escolhe o alvo.
+  const pendente = combate.pendente;
+  if (combate.ativo && pendente && pendente.aguardando !== "mira"
+    && pendente.alvoIds.includes(item.id)) {
+    await new Promise((r) => setTimeout(r, 200));
+    await abrirMenuToken(item.id, { reacao: item.id });
+    return;
+  }
+  if (combate.ativo && pendente?.aguardando === "mira" && item.id !== pendente.atacanteId) {
+    await escolherAlvoMira(item.id);
+    return;
+  }
   if (!combate.ativo) {
     // Fora de combate: abre a ficha (talentos clicáveis ficam lá).
     await abrirFichaPopover(item.id);
