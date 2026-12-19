@@ -31,7 +31,9 @@ export interface Ficha {
   nome: string; ancestralidade: string; origem: string; profissao: string;
   nivel: number; xp: number; atributos: Record<Atributo, number>;
   pv: { atual: number; max: number }; pm: { atual: number; max: number };
-  pa: number; par: number; divida: number; sangrando: number; condicoes: string[];
+  pa: number; par: number; divida: number;
+  /** Condições ativas; Sangrando repetido = marcas (fonte única do sangramento). */
+  condicoes: string[];
   cicatrizes: number; riqueza: number; dadoRiqueza: number;
   /** Bloqueios gratuitos do escudo já usados neste ciclo de turno. */
   bloqueiosGratisUsados?: number;
@@ -65,7 +67,7 @@ export function fichaPadrao(nome: string): Ficha {
   return {
     versao: 2, tipo: "personagem", nome, ancestralidade: "", origem: "", profissao: "",
     nivel: 1, xp: 0, atributos, pv: { atual: max.pv, max: max.pv }, pm: { atual: max.pm, max: max.pm },
-    pa: 2, par: 1, divida: 0, sangrando: 0, condicoes: [], cicatrizes: 0,
+    pa: 2, par: 1, divida: 0, condicoes: [], cicatrizes: 0,
     riqueza: 2, dadoRiqueza: 4, talentos: [], equipamentos: [], notas: "",
   };
 }
@@ -113,6 +115,18 @@ function equipamentoDeTexto(texto: string): Equipamento {
   }
   return { id: novoId("eq"), kind: "item", nome: texto, equipado: false, modulos: [], quantidade: 1, descricao: "" };
 }
+/** Marcas de Sangrando: a condição repetida na lista é a única fonte. */
+export function marcasSangrando(f: Pick<Ficha, "condicoes">): number {
+  return f.condicoes.filter((c) => c === "Sangrando").length;
+}
+function normalizarCondicoes(brutas: unknown, sangrandoLegado: unknown): string[] {
+  const lista = Array.isArray(brutas) ? brutas.filter((c): c is string => typeof c === "string") : [];
+  const marcasNaLista = lista.filter((c) => c === "Sangrando").length;
+  const marcasLegado = typeof sangrandoLegado === "number" ? Math.max(0, Math.trunc(sangrandoLegado)) : 0;
+  const marcas = Math.max(marcasNaLista, marcasLegado);
+  return [...lista.filter((c) => c !== "Sangrando"), ...Array<string>(marcas).fill("Sangrando")];
+}
+
 /** Normaliza/migra qualquer objeto dos metadados para a Ficha v2. */
 export function normalizarFicha(bruta: unknown, nomeToken: string): Ficha | null {
   if (!bruta || typeof bruta !== "object") return null;
@@ -128,8 +142,9 @@ export function normalizarFicha(bruta: unknown, nomeToken: string): Ficha | null
     atributos: { ...base.atributos, ...(b.atributos ?? {}) },
     pv: { ...base.pv, ...(b.pv ?? {}) }, pm: { ...base.pm, ...(b.pm ?? {}) },
     pa: typeof b.pa === "number" ? b.pa : base.pa, par: typeof b.par === "number" ? b.par : base.par,
-    divida: b.divida ?? 0, sangrando: b.sangrando ?? 0,
-    condicoes: Array.isArray(b.condicoes) ? b.condicoes : [],
+    divida: b.divida ?? 0,
+    condicoes: normalizarCondicoes(b.condicoes, b.sangrando),
+    bloqueiosGratisUsados: typeof b.bloqueiosGratisUsados === "number" ? b.bloqueiosGratisUsados : 0,
     cicatrizes: typeof b.cicatrizes === "number" ? b.cicatrizes : 0,
     riqueza: typeof b.riqueza === "number" ? b.riqueza : 2,
     dadoRiqueza: typeof b.dadoRiqueza === "number" ? b.dadoRiqueza : 4,
@@ -153,7 +168,11 @@ export function normalizarFicha(bruta: unknown, nomeToken: string): Ficha | null
   }
   return ficha;
 }
-export type Grupo = "aliados" | "inimigos";
+export type Grupo = "aliados" | "ameacas";
+/** Migra o nome interno antigo do grupo de ameaças. */
+export function normalizarGrupo(bruto: unknown): Grupo {
+  return bruto === "ameacas" || bruto === "inimigos" ? "ameacas" : "aliados";
+}
 export interface Combatente {
   tokenId: string; nome: string; grupo: Grupo; agiu: boolean; chefe?: boolean;
   /** Houve falha em teste neste turno: decide o destino da iniciativa ao encerrar. */
@@ -167,8 +186,6 @@ export interface EstadoCombate {
   ativo: boolean; rodada: number; iniciativa: Grupo; combatentes: Combatente[];
   /** Token que está agindo agora (menu aberto); null = exclamações em todos os viáveis. */
   agindoId?: string | null;
-  /** Token marcado como alvo (ícone de alvo); compat. etapa 2. */
-  alvoId?: string | null;
   /** Alvos atuais (ícone ◎), inclusive área. */
   alvosIds?: string[];
   /** Ação aguardando mira, reação ou escolha de crítico. */
@@ -178,6 +195,8 @@ export interface EstadoCombate {
 }
 export interface AcaoPendente {
   id: string; tipo: "ataque" | "talento"; atacanteId: string; rotulo: string;
+  /** Cliente que criou a ação pendente (para o mestre destravar se ele cair). */
+  donoId?: string; donoNome?: string; criadaEm?: number;
   atributo: Atributo; dadoDano?: number; areaRaioQ: number; degrauBase: number;
   custoPm: number; talentoId?: string; custosCobrados?: boolean;
   aguardando: "mira" | "reacao" | "critico";
@@ -193,18 +212,20 @@ export function normalizarChat(bruto: unknown): EventoChat[] {
   return bruto.filter((e) => e && typeof e.texto === "string").slice(-200);
 }
 export function combatePadrao(): EstadoCombate {
-  return { ativo: false, rodada: 1, iniciativa: "aliados", combatentes: [], agindoId: null, alvoId: null, alvosIds: [], pendente: null, auraMovimentoId: null };
+  return { ativo: false, rodada: 1, iniciativa: "aliados", combatentes: [], agindoId: null, alvosIds: [], pendente: null, auraMovimentoId: null };
 }
 export function normalizarCombate(bruto: unknown): EstadoCombate {
   if (!bruto || typeof bruto !== "object") return combatePadrao();
-  const b = bruto as Partial<EstadoCombate>;
+  const b = bruto as Partial<EstadoCombate> & { alvoId?: string | null };
+  const combatentes = Array.isArray(b.combatentes)
+    ? b.combatentes.filter((c) => c && typeof c.tokenId === "string")
+      .map((c) => ({ ...c, grupo: normalizarGrupo(c.grupo), agiu: !!c.agiu }))
+    : [];
   return { ativo: !!b.ativo, rodada: typeof b.rodada === "number" ? b.rodada : 1,
-    iniciativa: b.iniciativa === "inimigos" ? "inimigos" : "aliados",
-    combatentes: Array.isArray(b.combatentes) ? b.combatentes : [],
-    agindoId: b.agindoId ?? null, alvoId: b.alvoId ?? null, alvosIds: Array.isArray(b.alvosIds) ? b.alvosIds : (b.alvoId ? [b.alvoId] : []), pendente: b.pendente ?? null, auraMovimentoId: b.auraMovimentoId ?? null };
-}
-export function dadoBloqueioAtual(f: Ficha): number | null {
-  const arm = f.equipamentos.find((e) => e.kind === "defesa" && e.equipado && e.tipoDefesa?.startsWith("armadura"));
-  return arm?.dadoBloqueio ?? null;
+    iniciativa: normalizarGrupo(b.iniciativa),
+    combatentes,
+    agindoId: b.agindoId ?? null,
+    alvosIds: Array.isArray(b.alvosIds) ? b.alvosIds : (b.alvoId ? [b.alvoId] : []),
+    pendente: b.pendente ?? null, auraMovimentoId: b.auraMovimentoId ?? null };
 }
 export { KITS };

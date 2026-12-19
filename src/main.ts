@@ -1,25 +1,26 @@
 import OBR from "@owlbear-rodeo/sdk";
 import "./style.css";
-import { ROTULO_GRAU, aplicarFolego, dadosDoDegrau, deteriorarRiqueza, modificador, rolarDado, rolarDano, rolarTeste } from "./logic";
-import { ATRIBUTOS, Atributo, Combatente, Equipamento, EstadoCombate, Ficha, Grupo, Talento, combatePadrao, dadoBloqueioAtual, equipamentoDoKit, fichaInvocado, novoId, talentoVazio } from "./model";
+import { ROTULO_GRAU, dadosDoDegrau, deteriorarRiqueza, modificador, rolarDado, rolarDano, rolarTeste } from "./logic";
+import { ATRIBUTOS, Atributo, Combatente, Equipamento, EstadoCombate, Ficha, Grupo, Talento, combatePadrao, equipamentoDoKit, fichaInvocado, marcasSangrando, novoId, talentoVazio } from "./model";
 import { ACOES, ANCESTRALIDADES, CATEGORIAS, CategoriaAmeaca, KITS, MODULOS_ARMA, MODULOS_ARMADURA, MODULOS_ESCUDO, ORIGENS, PROFISSOES, REGRAS, pvPmMaximos } from "./config";
 import { RascunhoCriacao, construirFicha, rascunhoPadrao, validarCriacao } from "./criacao";
-import { GradeInfo, MensagemRolagem, Store, TokenInfo, criarStore } from "./store";
-import { aplicarFolegoMax, encerrarTurnoEstado, gastarMovimento, opcaoDentroDoAlcance, paParMaximos, rotuloGrupo, textoFimTurno, viaveis } from "./combate-logic";
+import { Estado, GradeInfo, TokenInfo, criarEstado } from "./estado";
+import { abrirMenuToken, fecharMenuToken } from "./menu-token";
+import { aplicarFolegoMax, encerrarTurnoEstado, gastarMovimento, opcaoDentroDoAlcance, paParMaximos, rotuloGrupo, textoFimTurno } from "./combate-logic";
 import { CONDICOES_CFG } from "./config";
 import { AcaoPendente, EventoChat } from "./model";
 import { aplicarSangramento, bloqueiosGratuitos, dadoBloqueio, dadoDanoDoTalento, raioAreaQuadrados, resolverAtaque, Defesa } from "./resolucao";
-import { buscaComVersao, urlPagina } from "./versao";
+import { buscaComVersao } from "./versao";
 
-// v0.3 etapa 1 — dados + ficha: criação guiada, equipamentos/talentos estruturados,
-// ficha limpa (só editável), cicatrizes só do mestre. Token/combate completo: etapas 2–3.
+// Painel: ficha (criação guiada = a própria ficha), iniciativa, chat da mesa
+// e bastidores. O menu do token e o menu de reação são o mesmo painel aberto
+// como popover ancorado (?menu= / ?reacao=). Escritas passam por estado.ts.
 
 const params = new URLSearchParams(location.search);
-const store: Store = criarStore();
+const estado: Estado = criarEstado();
 let tokens: TokenInfo[] = [];
 let selecionadoId: string | null = params.get("token");
 let combate: EstadoCombate = combatePadrao();
-let log: MensagemRolagem[] = [];
 let chat: EventoChat[] = [];
 let ehGM = false;
 let atrAberto: Atributo | null = null;
@@ -33,7 +34,6 @@ let aviso = "";
 let rascunho: RascunhoCriacao | null = null;
 let rascunhoTokenId: string | null = null;
 let errosCriacao: Record<string, string> = {};
-// etapa 2: abas + menu contextual do token
 const menuTokenId = params.get("menu");
 const reacaoTokenId = params.get("reacao");
 let abaAtual: "ficha" | "iniciativa" | "chat" | "bastidores" = params.get("aba") === "iniciativa" ? "iniciativa" : "ficha";
@@ -52,23 +52,18 @@ function esc(s: unknown): string {
 function selecionado(): TokenInfo | null { return tokens.find((t) => t.id === selecionadoId) ?? tokens[0] ?? null; }
 function fmtMod(m: number): string { return m >= 0 ? `+${m}` : `${m}`; }
 async function recarregar() {
-  tokens = await store.listarTokens().catch(() => []);
+  tokens = await estado.listarTokens();
   if (!selecionadoId && tokens.length) selecionadoId = tokens[0].id;
   render();
 }
 async function salvarFichaAtual(mut: (f: Ficha) => void) {
   const t = selecionado(); if (!t?.ficha) return;
-  const f = structuredClone(t.ficha); mut(f); t.ficha = f;
-  await store.salvarFicha(t.id, f); render();
-}
-function registrarLog(texto: string, autor?: string) {
-  log.unshift({ id: `${Date.now()}-${Math.random()}`, texto, autor, quando: Date.now() });
-  log = log.slice(0, 30);
+  t.ficha = await estado.atualizarFicha(t.id, "salvar a ficha", mut);
+  render();
 }
 async function anunciar(texto: string, tipo = "rolagem") {
-  registrarLog(texto, store.demo ? "demo" : undefined);
-  await store.anunciarRolagem(texto, tipo).catch(() => undefined);
-  chat = await store.getChat().catch(() => chat);
+  await estado.registrarEvento(texto, tipo);
+  chat = await estado.getChat();
   render();
 }
 function rotuloCustoTalento(t: Talento): string {
@@ -93,7 +88,7 @@ function render() {
         <h1 class="titulo">Degraus de Dados</h1>
         <button class="botao-icone" data-acao="abrir-referencia" title="Referência rápida v1.6">${ICO_LIVRO}<span>Referência</span></button>
       </div>
-      ${store.demo ? `<p class="nota demo">Modo demo (fora do Owlbear)${ehGM ? ` · <span class="selo-chefe">GM</span>` : ""}</p>` : ehGM ? `<p class="nota"><span class="selo-chefe">Mestre</span></p>` : ""}
+      ${estado.demo ? `<p class="nota demo">Modo demo (fora do Owlbear)${ehGM ? ` · <span class="selo-chefe">GM</span>` : ""}</p>` : ehGM ? `<p class="nota"><span class="selo-chefe">Mestre</span></p>` : ""}
       <label class="campo"><span>Personagem</span>
         <select id="sel-token">
           ${tokens.length ? tokens.map((x) => `<option value="${esc(x.id)}" ${t?.id === x.id ? "selected" : ""}>${esc(x.ficha?.nome ?? x.nome)}${x.ficha ? "" : " (sem ficha)"}</option>`).join("") : `<option>Nenhum token na cena</option>`}
@@ -182,7 +177,7 @@ function viewFicha(t: TokenInfo): string {
   return `
   <section class="cartao">
     <input class="nome-personagem" data-campo="nome" value="${esc(f.nome)}" aria-label="Nome">
-    <p class="nota">${f.tipo === "ameaca" ? `Ameaça · ${CATEGORIAS[f.categoria ?? "comum"].nome}` : "Personagem"} · Nível ${f.nivel} · PA ${f.pa} · PAr ${f.par} <span class="nota">(combate: etapas 2–3)</span></p>
+    <p class="nota">${f.tipo === "ameaca" ? `Ameaça · ${CATEGORIAS[f.categoria ?? "comum"].nome}` : "Personagem"} · Nível ${f.nivel} · PA ${f.pa} · PAr ${f.par}</p>
     <div class="grade">
       <label class="campo"><span>Ancestralidade</span><input data-campo="ancestralidade" value="${esc(f.ancestralidade)}"></label>
       <label class="campo"><span>Nível</span><input type="number" min="1" max="12" data-campo="nivel" value="${f.nivel}"></label>
@@ -213,7 +208,7 @@ function viewFicha(t: TokenInfo): string {
       <span><button class="mini-texto" data-acao="add-equip" data-kind="arma">+ Arma</button>
       <button class="mini-texto" data-acao="add-equip" data-kind="defesa">+ Defesa</button>
       <button class="mini-texto" data-acao="add-equip" data-kind="item">+ Item</button></span></div>
-    <p class="nota">Esquiva CD = DES ${f.atributos.DES} · Bloqueio ${dadoBloqueioAtual(f) ? `d${dadoBloqueioAtual(f)}` : "—"}</p>
+    <p class="nota">Esquiva CD = DES ${f.atributos.DES} · Bloqueio ${dadoBloqueio(f) ? `d${dadoBloqueio(f)}` : "—"}</p>
     ${f.equipamentos.length ? f.equipamentos.map((e) => viewEquipamento(f, e)).join("") : `<p class="vazio">Nenhum equipamento.</p>`}
   </section>
   <section class="cartao">
@@ -389,12 +384,16 @@ function viewCombate(t: TokenInfo | null): string {
       <button data-acao="nova-rodada" ${combate.ativo ? "" : "disabled"}>Nova rodada</button>
       <button data-acao="passar-iniciativa" ${combate.ativo ? "" : "disabled"}>Passar iniciativa</button>
     </div>
+    ${combate.pendente ? `<div class="aviso">
+      Ação pendente: <b>${esc(combate.pendente.rotulo)}</b> aguardando ${esc(combate.pendente.aguardando)}${combate.pendente.donoNome ? ` · iniciada por ${esc(combate.pendente.donoNome)}` : ""}${combate.pendente.criadaEm ? ` · ${new Date(combate.pendente.criadaEm).toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" })}` : ""}.
+      ${ehGM ? `<button data-acao="destravar-pendente">Destravar (mestre)</button>` : `<span class="nota">Se travou, o mestre pode destravar aqui.</span>`}
+    </div>` : ""}
     ${
       atualFora
         ? `<div class="linha"><span>Adicionar <b>${esc(atualFora.ficha!.nome)}</b>:</span>
             <button data-acao="add-combatente" data-id="${esc(atualFora.id)}" data-grupo="aliados">+ Aliados</button>
-            <button data-acao="add-combatente" data-id="${esc(atualFora.id)}" data-grupo="inimigos">+ Ameaças</button>
-            <button data-acao="add-combatente" data-id="${esc(atualFora.id)}" data-grupo="inimigos" data-chefe="1">+ Chefe</button></div>`
+            <button data-acao="add-combatente" data-id="${esc(atualFora.id)}" data-grupo="ameacas">+ Ameaças</button>
+            <button data-acao="add-combatente" data-id="${esc(atualFora.id)}" data-grupo="ameacas" data-chefe="1">+ Chefe</button></div>`
         : ""
     }
     ${
@@ -403,14 +402,14 @@ function viewCombate(t: TokenInfo | null): string {
             .map(
               (x) => `<div class="linha compacta"><span>${esc(x.ficha!.nome)}</span>
                 <button data-acao="add-combatente" data-id="${esc(x.id)}" data-grupo="aliados">+ Aliados</button>
-                <button data-acao="add-combatente" data-id="${esc(x.id)}" data-grupo="inimigos">+ Ameaças</button>
-                <button data-acao="add-combatente" data-id="${esc(x.id)}" data-grupo="inimigos" data-chefe="1">+ Chefe</button></div>`,
+                <button data-acao="add-combatente" data-id="${esc(x.id)}" data-grupo="ameacas">+ Ameaças</button>
+                <button data-acao="add-combatente" data-id="${esc(x.id)}" data-grupo="ameacas" data-chefe="1">+ Chefe</button></div>`,
             )
             .join("")
         : ""
     }
     ${grupoView("aliados", "Aliados")}
-    ${grupoView("inimigos", "Ameaças")}
+    ${grupoView("ameacas", "Ameaças")}
     <p class="nota">Exclamação = pode agir. Clique no token no mapa para abrir o menu de ações; clicar fora devolve a vez ao grupo. Falha não corta o turno: decide para onde a iniciativa vai ao encerrar. Encerrar combate apaga arcos, letras A/R e ícones.</p>
   </section>`;
 }
@@ -494,7 +493,7 @@ function viewBastidores(): string {
       : `dano sofrido ${Math.max(0, f.pv.max - f.pv.atual)}`;
     return `<div class="combatente">
       <div class="combatente-info"><b>${esc(c.nome)}</b> <span class="nota">${c.grupo === "aliados" ? "Aliado" : "Ameaça"}${c.agiu ? " · já agiu" : ""}${combate.agindoId === c.tokenId ? " · agindo" : ""}</span>
-        <span class="nota">${numeros} · PA ${f.pa} · PAr ${f.par} · Dívida ${f.divida} · Sangrando ${f.sangrando} · Cicatrizes ${f.cicatrizes}</span>
+        <span class="nota">${numeros} · PA ${f.pa} · PAr ${f.par} · Dívida ${f.divida} · Sangrando ${marcasSangrando(f)} · Cicatrizes ${f.cicatrizes}</span>
         <span class="nota">Condições: ${f.condicoes.length ? esc(f.condicoes.join(", ")) : "nenhuma"}</span></div>
       ${ehGM ? `<div class="linha compacta">${CONDICOES_CFG.map((cfg) =>
         `<button class="mini-texto ${f.condicoes.includes(cfg.nome) ? "primario" : ""}" data-acao="toggle-condicao" data-id="${esc(c.tokenId)}" data-condicao="${esc(cfg.nome)}" title="${esc(cfg.efeito)}">${esc(cfg.nome)}</button>`).join("")}</div>` : ""}
@@ -611,24 +610,26 @@ function viewMenuToken(): string {
 async function encerrarTurnoCompleto(tokenId: string) {
   const tok = tokens.find((t) => t.id === tokenId);
   if (tok?.ficha) {
-    const f = structuredClone(tok.ficha);
-    const max = paParMaximos(f.tipo, f.categoria);
-    Object.assign(f, aplicarFolegoMax(max.pa, max.par, f.divida));
-    f.bloqueiosGratisUsados = 0;
-    await store.salvarFicha(tokenId, f);
+    await estado.atualizarFicha(tokenId, "aplicar o Fôlego de Combate", (f) => {
+      const max = paParMaximos(f.tipo, f.categoria);
+      Object.assign(f, aplicarFolegoMax(max.pa, max.par, f.divida));
+      f.bloqueiosGratisUsados = 0;
+    });
   }
   const rodadaAntes = combate.rodada;
   const nomeQuem = tok?.ficha?.nome ?? "Combatente";
   const falhouNoTurno = combate.combatentes.find((x) => x.tokenId === tokenId)?.falhou ?? false;
-  combate = encerrarTurnoEstado(combate, tokenId);
-  combate.auraMovimentoId = null;
-  combate.pendente = null; combate.alvosIds = []; combate.alvoId = null;
-  await store.salvarCombate(combate);
+  combate = await estado.atualizarCombate("encerrar o turno", (c) => {
+    const novo = encerrarTurnoEstado(c, tokenId);
+    novo.auraMovimentoId = null;
+    novo.pendente = null; novo.alvosIds = [];
+    Object.assign(c, novo);
+  });
   movendo = false; menuCategoria = null;
   await anunciar(`${nomeQuem} encerra o turno ${falhouNoTurno ? "com falha" : "sem falha"} (Fôlego de Combate) — iniciativa com ${rotuloGrupo(combate.iniciativa)}${combate.rodada > rodadaAntes ? ` · Rodada ${combate.rodada} começou` : ""}`, "sistema");
   if (menuTokenId === tokenId && OBR.isAvailable) {
     await OBR.player.deselect().catch(() => undefined);
-    await OBR.popover.close("com.degrausdedados/menu-token").catch(() => undefined);
+    await fecharMenuToken();
   }
   await recarregar();
 }
@@ -644,15 +645,21 @@ async function talvezEncerrarPorPa(tokenId: string) {
   return false;
 }
 
-async function iniciarMira(p: Omit<AcaoPendente, "id" | "aguardando" | "alvoIds" | "resolvidos">) {
-  const pendente: AcaoPendente = { ...p, id: novoId("pend"), aguardando: "mira", alvoIds: [], resolvidos: [] };
-  await salvarCombate((c) => { c.pendente = pendente; c.alvosIds = []; c.alvoId = null; });
+async function iniciarMira(p: Omit<AcaoPendente, "id" | "aguardando" | "alvoIds" | "resolvidos" | "donoId" | "donoNome" | "criadaEm">) {
+  const pendente: AcaoPendente = {
+    ...p, id: novoId("pend"), aguardando: "mira", alvoIds: [], resolvidos: [],
+    donoId: OBR.isAvailable ? OBR.player.id : "demo",
+    donoNome: OBR.isAvailable ? await OBR.player.getName().catch(() => undefined) : "demo",
+    criadaEm: Date.now(),
+  };
+  await salvarCombate("iniciar a mira da ação", (c) => { c.pendente = pendente; c.alvosIds = []; });
   menuCategoria = null; render();
 }
 
 async function cancelarPendente(voltarMenu: boolean) {
   const atacanteId = combate.pendente?.atacanteId;
-  await salvarCombate((c) => { c.pendente = null; c.alvosIds = []; c.alvoId = null; });
+  combate = await estado.limparPendente("cancelar a ação pendente");
+  render();
   if (voltarMenu && atacanteId && OBR.isAvailable && reacaoTokenId) {
     location.search = buscaComVersao({ menu: atacanteId });
     return;
@@ -664,6 +671,7 @@ async function cancelarPendente(voltarMenu: boolean) {
 async function resolverPendente(defesa: Defesa, talentoReacaoId?: string, criticoEscolha?: "impacto" | "abertura") {
   const p = combate.pendente;
   if (!p || !reacaoTokenId) return;
+  tokens = await estado.listarTokens();
   const atacanteTok = tokens.find((x) => x.id === p.atacanteId);
   const alvoTok = tokens.find((x) => x.id === reacaoTokenId);
   if (!atacanteTok?.ficha || !alvoTok?.ficha) { await cancelarPendente(false); return; }
@@ -684,10 +692,10 @@ async function resolverPendente(defesa: Defesa, talentoReacaoId?: string, critic
     criticoEscolha, rotuloAcao: p.rotulo,
     testePronto: p.teste ? { ...p.teste, grau: p.teste.grau as never } : undefined,
   });
-  await store.salvarFicha(p.atacanteId, saida.atacante);
-  await store.salvarFicha(reacaoTokenId, saida.alvo);
+  await estado.atualizarFicha(p.atacanteId, "aplicar o resultado da ação", (f) => Object.assign(f, saida.atacante));
+  await estado.atualizarFicha(reacaoTokenId, "aplicar o resultado da ação", (f) => Object.assign(f, saida.alvo));
   if (saida.precisaEscolhaCritico && saida.teste) {
-    await salvarCombate((c) => {
+    await salvarCombate("aguardar a escolha do crítico", (c) => {
       if (!c.pendente) return;
       c.pendente.aguardando = "critico"; c.pendente.custosCobrados = true;
       c.pendente.defesa = defesa; c.pendente.talentoReacaoId = talentoReacaoId;
@@ -701,16 +709,16 @@ async function resolverPendente(defesa: Defesa, talentoReacaoId?: string, critic
   const resolvidos = [...p.resolvidos, reacaoTokenId];
   const restantes = p.alvoIds.filter((id) => !resolvidos.includes(id));
   if (restantes.length) {
-    await salvarCombate((c) => {
+    await salvarCombate("avançar para o próximo alvo da área", (c) => {
       if (!c.pendente) return;
       c.pendente.resolvidos = resolvidos; c.pendente.custosCobrados = true;
       c.pendente.aguardando = "reacao"; c.pendente.teste = undefined;
-      c.alvosIds = restantes; c.alvoId = restantes[0];
+      c.alvosIds = restantes;
     });
     location.search = buscaComVersao({ reacao: restantes[0] });
     return;
   }
-  await salvarCombate((c) => { c.pendente = null; c.alvosIds = []; c.alvoId = null; });
+  combate = await estado.limparPendente("concluir a ação pendente");
   await recarregar();
   const encerrou = await talvezEncerrarPorPa(p.atacanteId);
   if (!encerrou && OBR.isAvailable) location.search = buscaComVersao({ menu: p.atacanteId });
@@ -718,7 +726,7 @@ async function resolverPendente(defesa: Defesa, talentoReacaoId?: string, critic
 }
 
 async function marcarResultadoTeste(tokenId: string, acaoNome: string, falhou: boolean) {
-  await salvarCombate((c) => {
+  await salvarCombate("registrar o resultado do teste", (c) => {
     const quem = c.combatentes.find((x) => x.tokenId === tokenId);
     if (!quem) return;
     if (falhou) quem.falhou = true;
@@ -733,9 +741,9 @@ function setPath(obj: Record<string, unknown>, path: string, value: unknown) {
   for (const p of parts.slice(0, -1)) cur = cur[p] as Record<string, unknown>;
   cur[parts[parts.length - 1]] = value;
 }
-async function salvarCombate(mut: (c: EstadoCombate) => void) {
-  const c = structuredClone(combate); mut(c); combate = c;
-  await store.salvarCombate(c); render();
+async function salvarCombate(rotulo: string, mut: (c: EstadoCombate) => void) {
+  combate = await estado.atualizarCombate(rotulo, mut);
+  render();
 }
 
 function bind() {
@@ -804,7 +812,13 @@ function bind() {
   cd?.addEventListener("change", () => (cdTeste = Number(cd.value) || 10));
   const overlay = app.querySelector<HTMLElement>("[data-acao-fundo]");
   overlay?.addEventListener("click", (e) => { if (e.target === overlay) { referenciaAberta = false; render(); } });
-  app.querySelectorAll<HTMLButtonElement>("[data-acao]").forEach((b) => b.addEventListener("click", () => void acao(b)));
+  app.querySelectorAll<HTMLButtonElement>("[data-acao]").forEach((b) => b.addEventListener("click", () => {
+    void acao(b).catch((e) => {
+      console.error("[Degraus] ação falhou", e);
+      aviso = e instanceof Error ? e.message : String(e);
+      render();
+    });
+  }));
 }
 
 async function acao(b: HTMLButtonElement) {
@@ -838,12 +852,12 @@ async function acao(b: HTMLButtonElement) {
         });
         return;
       }
-      await store.salvarFicha(t.id, construirFicha(rascunho));
+      await estado.substituirFicha(t.id, construirFicha(rascunho));
       rascunho = null; await recarregar(); return;
     }
     case "criar-invocado":
       if (!t) return;
-      await store.salvarFicha(t.id, fichaInvocado());
+      await estado.substituirFicha(t.id, fichaInvocado());
       rascunho = null; await recarregar(); return;
     case "res": {
       const campo = b.dataset.campo!; const delta = Number(b.dataset.delta);
@@ -959,53 +973,59 @@ async function acao(b: HTMLButtonElement) {
       await anunciar(texto); return;
     }
     case "iniciar-combate":
-      await salvarCombate((c) => { c.ativo = true; c.rodada = 1; c.combatentes.forEach((x) => (x.agiu = false)); });
+      await salvarCombate("iniciar o combate", (c) => { c.ativo = true; c.rodada = 1; c.combatentes.forEach((x) => (x.agiu = false)); });
       await anunciar(`Combate iniciado — Rodada 1, iniciativa: ${combate.iniciativa === "aliados" ? "Aliados" : "Ameaças"}`, "sistema"); return;
     case "encerrar-combate":
-      await salvarCombate((c) => { c.ativo = false; c.agindoId = null; c.alvoId = null; c.alvosIds = []; c.pendente = null; c.auraMovimentoId = null; });
+      await salvarCombate("encerrar o combate", (c) => { c.ativo = false; c.agindoId = null; c.alvosIds = []; c.pendente = null; c.auraMovimentoId = null; });
       await anunciar("Combate encerrado pelo mestre.", "sistema");
       return;
     case "aba": abaAtual = b.dataset.valor as typeof abaAtual; render(); return;
     case "toggle-condicao": {
       if (!ehGM) return;
       const tok = tokens.find((x) => x.id === b.dataset.id); if (!tok?.ficha) return;
-      const f = structuredClone(tok.ficha);
       const cond = b.dataset.condicao!;
-      f.condicoes = f.condicoes.includes(cond) ? f.condicoes.filter((x) => x !== cond) : [...f.condicoes, cond];
-      await store.salvarFicha(tok.id, f); await recarregar(); return;
+      await estado.atualizarFicha(tok.id, "alterar condição", (f) => {
+        // Sangrando repetido = marcas: ligar põe 1 marca, desligar tira todas.
+        f.condicoes = f.condicoes.includes(cond)
+          ? f.condicoes.filter((x) => x !== cond)
+          : [...f.condicoes, cond];
+      });
+      await recarregar(); return;
     }
     // ----- menu contextual do token -----
     case "menu-cat": menuCategoria = b.dataset.valor!; render(); return;
     case "menu-voltar": menuCategoria = null; render(); return;
     case "menu-cancelar": {
       menuCategoria = null; movendo = false;
-      await salvarCombate((c) => { c.agindoId = null; c.auraMovimentoId = null; });
+      combate = await estado.devolverVez();
       if (OBR.isAvailable) {
         await OBR.player.deselect().catch(() => undefined);
-        await OBR.popover.close("com.degrausdedados/menu-token").catch(() => undefined);
+        await fecharMenuToken();
       }
       render(); return;
     }
     case "menu-mover": {
       if (!menuTokenId) return;
       movendo = true;
-      await salvarCombate((c) => (c.auraMovimentoId = menuTokenId));
+      await salvarCombate("mostrar a aura de movimento", (c) => (c.auraMovimentoId = menuTokenId));
       render(); return;
     }
     case "menu-cancelar-movimento":
       movendo = false;
-      await salvarCombate((c) => (c.auraMovimentoId = null));
+      await salvarCombate("esconder a aura de movimento", (c) => (c.auraMovimentoId = null));
       render(); return;
     case "menu-encerrar-movimento": {
       if (!menuTokenId) return;
       const tok = tokens.find((x) => x.id === menuTokenId); if (!tok?.ficha) return;
-      const gasto = gastarMovimento(tok.ficha.pa, tok.ficha.par);
       movendo = false;
-      await salvarCombate((c) => (c.auraMovimentoId = null));
+      await salvarCombate("encerrar o movimento", (c) => (c.auraMovimentoId = null));
+      let gasto: ReturnType<typeof gastarMovimento> = null;
+      const f = await estado.atualizarFicha(menuTokenId, "cobrar o movimento", (ficha) => {
+        gasto = gastarMovimento(ficha.pa, ficha.par);
+        if (gasto) { ficha.pa = gasto.pa; ficha.par = gasto.par; }
+      });
       if (!gasto) { aviso = "Sem PA/PAr para mover."; render(); return; }
-      const f = structuredClone(tok.ficha); f.pa = gasto.pa; f.par = gasto.par;
-      await store.salvarFicha(menuTokenId, f);
-      await anunciar(`${f.nome} se move (gasta 1 ${gasto.gasto}).`);
+      await anunciar(`${f.nome} se move (gasta 1 ${(gasto as { gasto: string }).gasto}).`);
       await recarregar();
       await talvezEncerrarPorPa(menuTokenId);
       return;
@@ -1032,7 +1052,7 @@ async function acao(b: HTMLButtonElement) {
     case "reacao-cancelar":
       await cancelarPendente(true); return;
     case "reacao-fechar":
-      if (OBR.isAvailable) await OBR.popover.close("com.degrausdedados/menu-token").catch(() => undefined);
+      if (OBR.isAvailable) await fecharMenuToken();
       return;
     case "reacao-escolher":
       await resolverPendente(b.dataset.defesa as Defesa, b.dataset.id); return;
@@ -1053,8 +1073,10 @@ async function acao(b: HTMLButtonElement) {
       else if (cfg.tipo === "reacao") { if (f.par >= 1) custoPar = 1; else custoPa = 1; }
       else custoPa = 1;
       if (f.pa < custoPa || f.par < custoPar) { aviso = `Sem PA/PAr para ${nomeAcao}.`; render(); return; }
-      f.pa -= custoPa; f.par -= custoPar;
-      await store.salvarFicha(menuTokenId, f);
+      await estado.atualizarFicha(menuTokenId, `cobrar ${nomeAcao}`, (ficha) => {
+        ficha.pa = Math.max(0, ficha.pa - custoPa);
+        ficha.par = Math.max(0, ficha.par - custoPar);
+      });
       let texto = `${f.nome} usa ${nomeAcao} (${[custoPa ? `${custoPa} PA` : "", custoPar ? `${custoPar} PAr` : ""].filter(Boolean).join(" + ")})`;
       if (cfg.teste) {
         const atr = (cfg.teste.split(" ")[0] as Atributo);
@@ -1098,9 +1120,11 @@ async function acao(b: HTMLButtonElement) {
         });
         return;
       }
-      const nova = structuredClone(f);
-      nova.pm.atual -= custoPm; nova.pa -= tal.custoPa; nova.par -= tal.custoPar;
-      await store.salvarFicha(menuTokenId, nova);
+      await estado.atualizarFicha(menuTokenId, `cobrar ${tal.nome}`, (ficha) => {
+        ficha.pm.atual = Math.max(0, ficha.pm.atual - custoPm);
+        ficha.pa = Math.max(0, ficha.pa - tal.custoPa);
+        ficha.par = Math.max(0, ficha.par - tal.custoPar);
+      });
       await anunciar(`${f.nome} usa ${tal.nome} (${custoPm} PM${extra ? `, +${extra} escalado` : ""}${tal.custoPa ? ` · ${tal.custoPa} PA` : ""}${tal.custoPar ? ` · ${tal.custoPar} PAr` : ""})`, "talento");
       menuCategoria = null;
       await recarregar();
@@ -1108,60 +1132,43 @@ async function acao(b: HTMLButtonElement) {
       return;
     }
     case "nova-rodada":
-      await salvarCombate((c) => { c.rodada += 1; c.combatentes.forEach((x) => (x.agiu = false)); });
+      await salvarCombate("virar a rodada", (c) => { c.rodada += 1; c.combatentes.forEach((x) => (x.agiu = false)); });
       await anunciar(`Rodada ${combate.rodada} — iniciativa: ${combate.iniciativa === "aliados" ? "Aliados" : "Ameaças"}`, "sistema"); return;
     case "passar-iniciativa":
-      await salvarCombate((c) => (c.iniciativa = c.iniciativa === "aliados" ? "inimigos" : "aliados"));
+      await salvarCombate("passar a iniciativa", (c) => (c.iniciativa = c.iniciativa === "aliados" ? "ameacas" : "aliados"));
       await anunciar(`Iniciativa passada para ${rotuloGrupo(combate.iniciativa)} (Rodada ${combate.rodada}).`, "sistema"); return;
     case "add-combatente": {
       const tok = tokens.find((x) => x.id === b.dataset.id); if (!tok?.ficha) return;
       const novo: Combatente = { tokenId: tok.id, nome: tok.ficha.nome, grupo: b.dataset.grupo as Grupo, agiu: false, chefe: b.dataset.chefe === "1" || tok.ficha.categoria === "chefe" || undefined };
-      await salvarCombate((c) => c.combatentes.push(novo)); return;
+      await salvarCombate("adicionar combatente", (c) => c.combatentes.push(novo)); return;
     }
     case "remover-combatente":
-      await salvarCombate((c) => (c.combatentes = c.combatentes.filter((x) => x.tokenId !== b.dataset.id))); return;
+      await salvarCombate("remover combatente", (c) => (c.combatentes = c.combatentes.filter((x) => x.tokenId !== b.dataset.id))); return;
     case "abrir-menu-token": {
       const id = b.dataset.id!;
-      await salvarCombate((c) => { c.agindoId = id; });
-      if (OBR.isAvailable) {
-        const url = urlPagina("index.html", { menu: id });
-        const tok = tokens.find((x) => x.id === id);
-        let abriu = false;
-        if (tok?.posicao) {
-          const tela = await OBR.viewport.transformPoint(tok.posicao).catch(() => null);
-          if (tela) {
-            abriu = await OBR.popover.open({
-              id: "com.degrausdedados/menu-token", url, width: 310, height: 540,
-              anchorReference: "POSITION",
-              anchorPosition: { left: tela.x + 40, top: tela.y },
-              anchorOrigin: { horizontal: "LEFT", vertical: "CENTER" },
-              transformOrigin: { horizontal: "LEFT", vertical: "CENTER" },
-              disableClickAway: true,
-            }).then(() => true).catch(() => false);
-          }
-        }
-        if (!abriu) {
-          const [w, h] = await Promise.all([OBR.viewport.getWidth().catch(() => 1200), OBR.viewport.getHeight().catch(() => 800)]);
-          await OBR.popover.open({
-            id: "com.degrausdedados/menu-token", url, width: 310, height: 540,
-            anchorReference: "POSITION",
-            anchorPosition: { left: Math.max(8, w / 2 - 155), top: Math.max(8, h / 2 - 270) },
-            anchorOrigin: { horizontal: "LEFT", vertical: "TOP" },
-            transformOrigin: { horizontal: "LEFT", vertical: "TOP" },
-            disableClickAway: true,
-          }).catch((e) => console.warn("[Degraus] abrir menu pelo painel falhou", e));
-        }
+      combate = await estado.marcarAgindo(id);
+      render();
+      if (OBR.isAvailable && !(await abrirMenuToken(id, { menu: id }))) {
+        aviso = "O menu do token não abriu; tente Agir no botão direito.";
+        render();
       }
       return;
+    }
+    case "destravar-pendente": {
+      if (!ehGM || !combate.pendente) return;
+      const rotulo = combate.pendente.rotulo;
+      combate = await estado.limparPendente("destravar a ação pendente");
+      await anunciar(`O mestre destravou a ação pendente (${rotulo}).`, "sistema");
+      render(); return;
     }
     case "turno": {
       const falhou = b.dataset.falha === "1"; const id = b.dataset.id!;
       const quemAntes = combate.combatentes.find((x) => x.tokenId === id);
       const rodadaAntes = combate.rodada;
-      await salvarCombate((c) => {
+      await salvarCombate("concluir o turno pelo painel", (c) => {
         const quem = c.combatentes.find((x) => x.tokenId === id); if (!quem) return;
         quem.agiu = true;
-        c.iniciativa = falhou ? (quem.grupo === "aliados" ? "inimigos" : "aliados") : quem.grupo;
+        c.iniciativa = falhou ? (quem.grupo === "aliados" ? "ameacas" : "aliados") : quem.grupo;
         if (c.agindoId === id) c.agindoId = null;
         if (c.combatentes.length && c.combatentes.every((x) => x.agiu)) { c.rodada += 1; c.combatentes.forEach((x) => (x.agiu = false)); }
       });
@@ -1172,9 +1179,12 @@ async function acao(b: HTMLButtonElement) {
     }
     case "folego-combatente": {
       const tok = tokens.find((x) => x.id === b.dataset.id); if (!tok?.ficha) return;
-      const f = structuredClone(tok.ficha);
-      Object.assign(f, aplicarFolego(f.divida)); f.bloqueiosGratisUsados = 0;
-      await store.salvarFicha(tok.id, f); await recarregar(); return;
+      await estado.atualizarFicha(tok.id, "aplicar o Fôlego de Combate", (f) => {
+        const max = paParMaximos(f.tipo, f.categoria);
+        Object.assign(f, aplicarFolegoMax(max.pa, max.par, f.divida));
+        f.bloqueiosGratisUsados = 0;
+      });
+      await recarregar(); return;
     }
   }
 }
@@ -1186,23 +1196,32 @@ function editandoCampo(): boolean {
 
 async function boot() {
   render(); // esqueleto imediato: popover nunca abre cinza em branco
-  ehGM = await store.ehGM().catch(() => false);
-  grade = await store.getGrade().catch(() => grade);
-  combate = await store.getCombate().catch(() => combatePadrao());
-  chat = await store.getChat().catch(() => []);
-  store.onCombateChange((c) => { combate = c; if (!editandoCampo()) render(); });
-  store.onChatChange((c) => { chat = c; if (!editandoCampo()) render(); });
-  store.onTokensChange(() => void recarregar());
-  store.onRolagemRemota(() => { /* chat persistente chega via onChatChange; notificação é do background */ });
+  ehGM = await estado.ehGM();
+  grade = await estado.getGrade();
+  combate = await estado.getCombate();
+  chat = await estado.getChat();
+  estado.onCombateChange((c) => { combate = c; if (!editandoCampo()) render(); });
+  estado.onChatChange((c) => { chat = c; if (!editandoCampo()) render(); });
+  estado.onTokensChange(() => void recarregar().catch((e) => console.warn("[Degraus] recarregar tokens falhou", e)));
+  // Seleção só sincroniza o painel com o token selecionado no mapa.
+  if (OBR.isAvailable && !menuTokenId && !reacaoTokenId) {
+    OBR.player.onChange((player) => {
+      const sel = player.selection;
+      if (sel?.length === 1 && tokens.some((t) => t.id === sel[0]) && selecionadoId !== sel[0]) {
+        selecionadoId = sel[0];
+        if (!editandoCampo()) render();
+      }
+    });
+  }
   await recarregar();
   // Sangrando cobra PV no início do turno de quem vai agir (uma vez por rodada).
   if (menuTokenId && combate.ativo && combate.agindoId === menuTokenId) {
     const quem = combate.combatentes.find((c) => c.tokenId === menuTokenId);
     const tok = tokens.find((x) => x.id === menuTokenId);
-    if (quem && tok?.ficha && tok.ficha.sangrando > 0 && quem.sangramentoRodada !== combate.rodada) {
+    if (quem && tok?.ficha && marcasSangrando(tok.ficha) > 0 && quem.sangramentoRodada !== combate.rodada) {
       const { ficha, eventos } = aplicarSangramento(tok.ficha);
-      await store.salvarFicha(menuTokenId, ficha);
-      await salvarCombate((c) => {
+      await estado.atualizarFicha(menuTokenId, "cobrar o Sangrando", (f) => Object.assign(f, ficha));
+      await salvarCombate("marcar o Sangrando cobrado na rodada", (c) => {
         const q = c.combatentes.find((x) => x.tokenId === menuTokenId);
         if (q) q.sangramentoRodada = c.rodada;
       });
@@ -1211,5 +1230,14 @@ async function boot() {
     }
   }
 }
-if (OBR.isAvailable) OBR.onReady(() => void boot());
-else void boot();
+async function bootSeguro() {
+  try {
+    await boot();
+  } catch (e) {
+    console.error("[Degraus] falha ao abrir o painel", e);
+    aviso = `Falha ao abrir o painel: ${e instanceof Error ? e.message : String(e)}`;
+    render();
+  }
+}
+if (OBR.isAvailable) OBR.onReady(() => void bootSeguro());
+else void bootSeguro();

@@ -2,14 +2,11 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
   ESCADA,
-  aplicarFolego,
   aplicarPisoDeDano,
   dadosDoDegrau,
   deteriorarRiqueza,
   grauDoTeste,
   modificador,
-  pmInicial,
-  pvInicial,
   rolarDano,
   rolarTeste,
 } from "../src/logic.ts";
@@ -71,16 +68,3 @@ test("dado de riqueza deteriora ao rolar 1", () => {
   assert.deepEqual(deteriorarRiqueza(4, 3), { dado: 4, esgotou: false });
 });
 
-test("fôlego restaura PA/PAr descontando a dívida na ordem PAr→PA→PA", () => {
-  assert.deepEqual(aplicarFolego(0), { pa: 2, par: 1, divida: 0 });
-  assert.deepEqual(aplicarFolego(1), { pa: 2, par: 0, divida: 0 });
-  assert.deepEqual(aplicarFolego(2), { pa: 1, par: 0, divida: 0 });
-  assert.deepEqual(aplicarFolego(3), { pa: 0, par: 0, divida: 0 });
-});
-
-test("PV/PM iniciais do nível 1", () => {
-  assert.equal(pvInicial(9, 10), 15);
-  assert.equal(pvInicial(12, 10), 17);
-  assert.equal(pmInicial(12, 11), 10);
-  assert.equal(pmInicial(10, 10), 8);
-});

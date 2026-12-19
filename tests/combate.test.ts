@@ -3,18 +3,18 @@ import assert from "node:assert/strict";
 import {
   aplicarFolegoMax, comExclamacao, corArcoPv, destinoIniciativa, distanciaQuadrados,
   encerrarTurnoEstado, gastarMovimento, opcaoDentroDoAlcance, paParMaximos, pontosArco, proporcao,
-  adicionarAoGrupo, tokenSobClique,
+  adicionarAoGrupo, idIndicador, mostrarNumeros, removerCombatentesAusentes, tokenSobClique,
 } from "../src/combate-logic.ts";
-import { combatePadrao } from "../src/model.ts";
+import { combatePadrao, normalizarCombate } from "../src/model.ts";
 import type { EstadoCombate } from "../src/model.ts";
 
 function estado(): EstadoCombate {
   return {
-    ativo: true, rodada: 1, iniciativa: "aliados", agindoId: null, alvoId: null, auraMovimentoId: null,
+    ativo: true, rodada: 1, iniciativa: "aliados", agindoId: null, alvosIds: [], auraMovimentoId: null,
     combatentes: [
       { tokenId: "pj1", nome: "PJ1", grupo: "aliados", agiu: false },
       { tokenId: "pj2", nome: "PJ2", grupo: "aliados", agiu: false },
-      { tokenId: "lac", nome: "Lacaio", grupo: "inimigos", agiu: false },
+      { tokenId: "lac", nome: "Lacaio", grupo: "ameacas", agiu: false },
     ],
   };
 }
@@ -23,7 +23,7 @@ test("destino da iniciativa: falha passa ao oposto, sucesso mantém", () => {
   const c = estado();
   assert.equal(destinoIniciativa(c, c.combatentes[0]), "aliados");
   c.combatentes[0].falhou = true;
-  assert.equal(destinoIniciativa(c, c.combatentes[0]), "inimigos");
+  assert.equal(destinoIniciativa(c, c.combatentes[0]), "ameacas");
 });
 
 test("encerrar turno: marca agiu, exclamações só nos viáveis, rodada vira", () => {
@@ -32,9 +32,9 @@ test("encerrar turno: marca agiu, exclamações só nos viáveis, rodada vira", 
   assert.deepEqual(comExclamacao(c), ["pj1"]);
   c.combatentes[0].falhou = true;
   c = encerrarTurnoEstado(c, "pj1");
-  assert.equal(c.iniciativa, "inimigos");
+  assert.equal(c.iniciativa, "ameacas");
   assert.deepEqual(comExclamacao(c), ["lac"]);
-  c = encerrarTurnoEstado(c, "lac"); // sem falha: mantém inimigos, mas só pj2 resta
+  c = encerrarTurnoEstado(c, "lac"); // sem falha: mantém ameaças, mas só pj2 resta
   assert.equal(c.iniciativa, "aliados");
   assert.deepEqual(comExclamacao(c), ["pj2"]);
   c = encerrarTurnoEstado(c, "pj2");
@@ -87,9 +87,9 @@ test("pontos do arco cobrem início e fim", () => {
 
 import { rotuloGrupo, textoFimTurno } from "../src/combate-logic.ts";
 test("terminologia: Ameaças, nunca Inimigos; chat de fim de turno", () => {
-  assert.equal(rotuloGrupo("inimigos"), "Ameaças");
+  assert.equal(rotuloGrupo("ameacas"), "Ameaças");
   assert.equal(rotuloGrupo("aliados"), "Aliados");
-  assert.match(textoFimTurno("Fighter", true, "inimigos", 1, 1), /com falha.*iniciativa com Ameaças/);
+  assert.match(textoFimTurno("Fighter", true, "ameacas", 1, 1), /com falha.*iniciativa com Ameaças/);
   assert.match(textoFimTurno("Lacaio", false, "aliados", 1, 2), /sem falha.*Rodada 2 começou/);
 });
 
@@ -132,8 +132,8 @@ test("quadrada mantém Chebyshev; aura hex tem 6 lados orientados", () => {
 });
 
 test("cache-bust: comVersao acrescenta ?v= e preserva existente", () => {
-  assert.equal(VERSAO_QUERY, "034");
-  assert.match(comVersao("https://x.test/index.html", { menu: "abc" }), /\?v=034&menu=abc$/);
+  assert.equal(VERSAO_QUERY, "040");
+  assert.match(comVersao("https://x.test/index.html", { menu: "abc" }), /\?v=040&menu=abc$/);
   assert.match(comVersao("https://x.test/index.html?v=031"), /\?v=031$/);
 });
 
@@ -168,11 +168,50 @@ test("adicionarAoGrupo: seleção múltipla, move de grupo, não inicia combate"
   assert.equal(r1.estado.ativo, false);
   const r2 = adicionarAoGrupo(r1.estado, [
     { tokenId: "2", nome: "PJ2" }, { tokenId: "3", nome: "Lacaio", chefe: false },
-  ], "inimigos");
+  ], "ameacas");
   assert.equal(r2.movidos, 1);
   assert.equal(r2.adicionados, 1);
-  assert.equal(r2.estado.combatentes.find((x) => x.tokenId === "2")?.grupo, "inimigos");
-  const r3 = adicionarAoGrupo(r2.estado, [{ tokenId: "3", nome: "Lacaio" }], "inimigos");
+  assert.equal(r2.estado.combatentes.find((x) => x.tokenId === "2")?.grupo, "ameacas");
+  const r3 = adicionarAoGrupo(r2.estado, [{ tokenId: "3", nome: "Lacaio" }], "ameacas");
   assert.equal(r3.jaEstavam, 1);
   assert.equal(r3.estado.combatentes.length, 3);
+});
+
+test("migração: grupo antigo vira ameacas e alvoId legado vira alvosIds", () => {
+  const c = normalizarCombate({
+    ativo: true, rodada: 2, iniciativa: "inimigos", alvoId: "lac",
+    combatentes: [{ tokenId: "lac", nome: "Lacaio", grupo: "inimigos", agiu: false }],
+  });
+  assert.equal(c.iniciativa, "ameacas");
+  assert.equal(c.combatentes[0].grupo, "ameacas");
+  assert.deepEqual(c.alvosIds, ["lac"]);
+  assert.equal("alvoId" in c, false);
+});
+
+test("token apagado sai dos grupos e limpa agindo/aura/alvos/pendente", () => {
+  const c = estado();
+  c.agindoId = "lac"; c.auraMovimentoId = "lac"; c.alvosIds = ["lac", "pj1"];
+  c.pendente = {
+    id: "p1", tipo: "ataque", atacanteId: "pj1", rotulo: "Atacar", atributo: "FOR",
+    areaRaioQ: 0, degrauBase: 0, custoPm: 0, aguardando: "reacao",
+    alvoIds: ["lac"], resolvidos: [], donoId: "u1", criadaEm: 1,
+  };
+  const r = removerCombatentesAusentes(c, new Set(["pj1", "pj2"]));
+  assert.deepEqual(r.removidos.map((x) => x.tokenId), ["lac"]);
+  assert.equal(r.estado.combatentes.length, 2);
+  assert.equal(r.estado.agindoId, null);
+  assert.equal(r.estado.auraMovimentoId, null);
+  assert.deepEqual(r.estado.alvosIds, []);
+  assert.equal(r.estado.pendente, null);
+  const intacto = removerCombatentesAusentes(c, new Set(["pj1", "pj2", "lac"]));
+  assert.equal(intacto.removidos.length, 0);
+});
+
+test("indicadores locais: id determinístico e números de ameaça só p/ mestre", () => {
+  assert.equal(idIndicador("tok1", "arco-pv"), "com.degrausdedados.indicador.tok1.arco-pv");
+  assert.equal(idIndicador("tok1", "arco-pv"), idIndicador("tok1", "arco-pv"));
+  assert.notEqual(idIndicador("tok1", "arco-pv"), idIndicador("tok1", "arco-pm"));
+  assert.equal(mostrarNumeros("aliados", false), true);
+  assert.equal(mostrarNumeros("ameacas", false), false);
+  assert.equal(mostrarNumeros("ameacas", true), true);
 });

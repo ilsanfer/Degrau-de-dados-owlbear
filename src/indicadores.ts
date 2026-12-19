@@ -1,16 +1,20 @@
-// Desenho sobre os tokens em combate (etapa 2): arcos PV/PM, letras A/R de PA/PAr,
+// Desenho sobre os tokens em combate: arcos PV/PM, letras A/R de PA/PAr,
 // exclamação de iniciativa, ícone de alvo, ícones de condição e aura de movimento.
-// Itens anexados ao token (attachedTo) com metadata própria; sincronização por
-// chave+assinatura para não duplicar. Só o cliente do GM sincroniza (itens de
-// cena são compartilhados; vários clientes criando duplicaria).
+//
+// Modelo Owl Trackers: a fonte da verdade é a ficha/estado de combate e cada
+// cliente desenha os seus indicadores como itens LOCAIS (scene.local),
+// anexados ao token, com id determinístico por papel. Nada é criado na cena
+// compartilhada: sem órfãos, sem duplicados entre clientes, e os números de
+// ameaça só existem no cliente do mestre (jogador nunca os recebe).
 // Limitação do SDK: não há item de arco nativo — arco é Path poligonal
-// (MOVE/LINE) aproximando a curva; números de ameaça nunca vão em item de cena.
+// (MOVE/LINE) aproximando a curva.
 import OBR, { buildPath, buildShape, buildText, Command } from "@owlbear-rodeo/sdk";
 import type { Item } from "@owlbear-rodeo/sdk";
-import { COR_ARCO_PM, TipoGrade, comExclamacao, corArcoPv, paParMaximos, pontosArco, pontosAura, proporcao, siglaCondicao } from "./combate-logic";
-import { EstadoCombate, Ficha, INDICADOR_KEY } from "./model";
+import { COR_ARCO_PM, TipoGrade, comExclamacao, corArcoPv, idIndicador, mostrarNumeros, paParMaximos, pontosArco, pontosAura, proporcao, siglaCondicao } from "./combate-logic";
+import { EstadoCombate, Ficha, INDICADOR_KEY, marcasSangrando } from "./model";
 
 interface Desejado {
+  id: string;
   chave: string;
   assinatura: string;
   construir: () => Item;
@@ -52,11 +56,28 @@ function textoItem(
     .position({ x: centro.x - largura / 2, y: centro.y - tamanho * 0.7 });
 }
 
-export async function sincronizarIndicadores(
+let filaSincronizacao: Promise<void> = Promise.resolve();
+
+/** Sincroniza os indicadores locais deste cliente (serializado, sem corrida). */
+export function sincronizarIndicadores(
   combate: EstadoCombate,
   fichas: Map<string, Ficha>,
   dpi: number,
   tipoGrade: TipoGrade = "SQUARE",
+  ehGM = false,
+): Promise<void> {
+  filaSincronizacao = filaSincronizacao
+    .then(() => sincronizarIndicadoresInterno(combate, fichas, dpi, tipoGrade, ehGM))
+    .catch((e) => console.warn("[Degraus] sincronizar indicadores falhou", e));
+  return filaSincronizacao;
+}
+
+async function sincronizarIndicadoresInterno(
+  combate: EstadoCombate,
+  fichas: Map<string, Ficha>,
+  dpi: number,
+  tipoGrade: TipoGrade,
+  ehGM: boolean,
 ): Promise<void> {
   const desejados: Desejado[] = [];
 
@@ -71,18 +92,20 @@ export async function sincronizarIndicadores(
       const raio = Math.max(bounds.width, bounds.height) / 2;
       const raioArco = raio + Math.max(8, dpi * 0.07);
       const larguraArco = Math.max(4, raio * 0.1);
-      const ehAliado = c.grupo === "aliados";
       const add = (papel: string, assinatura: unknown, construir: (b: ReturnType<typeof base>) => Item) => {
-        const sig = JSON.stringify({ ind: 3, ...(assinatura as Record<string, unknown>) });
+        const sig = JSON.stringify({ ind: 4, ...(assinatura as Record<string, unknown>) });
+        const chave = `${c.tokenId}:${papel}`;
         desejados.push({
-          chave: `${c.tokenId}:${papel}`,
+          id: idIndicador(c.tokenId, papel),
+          chave,
           assinatura: sig,
-          construir: () => construir(base(c.tokenId, `${c.tokenId}:${papel}`, sig)),
+          construir: () => construir(base(c.tokenId, chave, sig, papel)),
         });
       };
-      const base = (tokenId: string, chave: string, assinatura: string) => ({
-        aplicar<T extends { name(n: string): T; layer(l: never): T; attachedTo(id: string): T; locked(v: boolean): T; disableHit(v: boolean): T; metadata(m: Record<string, unknown>): T; disableAttachmentBehavior(v: never[]): T }>(b: T): T {
+      const base = (tokenId: string, chave: string, assinatura: string, papel: string) => ({
+        aplicar<T extends { id(v: string): T; name(n: string): T; layer(l: never): T; attachedTo(id: string): T; locked(v: boolean): T; disableHit(v: boolean): T; metadata(m: Record<string, unknown>): T; disableAttachmentBehavior(v: never[]): T }>(b: T): T {
           return b
+            .id(idIndicador(tokenId, papel))
             .name("Degraus de Dados · indicador")
             .layer("ATTACHMENT" as never)
             .attachedTo(tokenId)
@@ -106,27 +129,27 @@ export async function sincronizarIndicadores(
 
       // Arco superior PV (200°→340°) com trilho + frente proporcional
       const propPv = proporcao(ficha.pv.atual, ficha.pv.max);
-      add("arco-pv-trilho", { raioArco: Math.round(raioArco) }, (b) => b.aplicar(
+      add("arco-pv-trilho", { raioArco: Math.round(raioArco), larguraArco: Math.round(larguraArco) }, (b) => b.aplicar(
         caminhoArco(centro, raioArco, 200, 340, "#5b5470", 0.35, larguraArco)).build());
       if (propPv > 0) {
-        add("arco-pv", { raioArco: Math.round(raioArco), propPv: Math.round(propPv * 50) / 50, cor: corArcoPv(propPv) },
+        add("arco-pv", { raioArco: Math.round(raioArco), larguraArco: Math.round(larguraArco), propPv: Math.round(propPv * 50) / 50, cor: corArcoPv(propPv) },
           (b) => b.aplicar(caminhoArco(centro, raioArco, 200, 200 + 140 * propPv, corArcoPv(propPv), 0.95, larguraArco)).build());
       }
       // Arco inferior PM (20°→160°)
       const propPm = proporcao(ficha.pm.atual, ficha.pm.max);
-      add("arco-pm-trilho", { raioArco: Math.round(raioArco) }, (b) => b.aplicar(
+      add("arco-pm-trilho", { raioArco: Math.round(raioArco), larguraArco: Math.round(larguraArco) }, (b) => b.aplicar(
         caminhoArco(centro, raioArco, 20, 160, "#5b5470", 0.35, larguraArco)).build());
       if (propPm > 0) {
-        add("arco-pm", { raioArco: Math.round(raioArco), propPm: Math.round(propPm * 50) / 50 },
+        add("arco-pm", { raioArco: Math.round(raioArco), larguraArco: Math.round(larguraArco), propPm: Math.round(propPm * 50) / 50 },
           (b) => b.aplicar(caminhoArco(centro, raioArco, 20, 20 + 140 * propPm, COR_ARCO_PM, 0.95, larguraArco)).build());
       }
 
-      // Números só de aliados (ameaça: nunca em item de cena)
-      if (ehAliado) {
+      // Números: aliados para todos; ameaças só no cliente do mestre.
+      if (mostrarNumeros(c.grupo, ehGM)) {
         const fonte = Math.max(13, raio * 0.34);
-        add("num-pv", { v2: 2, v: ficha.pv.atual, m: ficha.pv.max, fonte: Math.round(fonte) }, (b) => b.aplicar(
+        add("num-pv", { v: ficha.pv.atual, m: ficha.pv.max, fonte: Math.round(fonte) }, (b) => b.aplicar(
           textoItem(`${ficha.pv.atual}/${ficha.pv.max}`, { x: centro.x, y: centro.y - raioArco - fonte * 0.75 }, fonte, "#ffb3ba", raioArco * 2)).build());
-        add("num-pm", { v2: 2, v: ficha.pm.atual, m: ficha.pm.max, fonte: Math.round(fonte) }, (b) => b.aplicar(
+        add("num-pm", { v: ficha.pm.atual, m: ficha.pm.max, fonte: Math.round(fonte) }, (b) => b.aplicar(
           textoItem(`${ficha.pm.atual}/${ficha.pm.max}`, { x: centro.x, y: centro.y + raioArco + fonte * 0.75 }, fonte, "#b9d2ff", raioArco * 2)).build());
       }
 
@@ -139,13 +162,13 @@ export async function sincronizarIndicadores(
       const yLetras = centro.y - ((Math.max(maximos.pa, maximos.par) - 1) * passoLetra) / 2;
       for (let i = 0; i < maximos.pa; i++) {
         const cheia = i < ficha.pa;
-        add(`letra-pa-${i}`, { v: 2, cheia, fonte: Math.round(fonteLetra) }, (b) => b.aplicar(
+        add(`letra-pa-${i}`, { cheia, fonte: Math.round(fonteLetra), raioArco: Math.round(raioArco), total: maximos.pa }, (b) => b.aplicar(
           textoItem("A", { x: centro.x - raioArco - fonteLetra * 0.55, y: yLetras + i * passoLetra },
             fonteLetra, cheia ? "#f5a623" : "#574f6e", fonteLetra)).build());
       }
       for (let i = 0; i < maximos.par; i++) {
         const cheia = i < ficha.par;
-        add(`letra-par-${i}`, { v: 2, cheia, fonte: Math.round(fonteLetra) }, (b) => b.aplicar(
+        add(`letra-par-${i}`, { cheia, fonte: Math.round(fonteLetra), raioArco: Math.round(raioArco), total: maximos.par }, (b) => b.aplicar(
           textoItem("R", { x: centro.x + raioArco + fonteLetra * 0.55, y: yLetras + i * passoLetra },
             fonteLetra, cheia ? "#f5a623" : "#574f6e", fonteLetra)).build());
       }
@@ -155,66 +178,65 @@ export async function sincronizarIndicadores(
         const fonte = Math.max(22, raio * 0.6);
         const ex = centro.x + raioArco * 0.82;
         const ey = centro.y - raioArco - fonte * 0.45;
-        add("exclamacao-fundo", { v: 2, fonte: Math.round(fonte) }, (b) => b.aplicar(buildShape()
+        add("exclamacao-fundo", { fonte: Math.round(fonte), raioArco: Math.round(raioArco) }, (b) => b.aplicar(buildShape()
           .shapeType("CIRCLE").width(fonte * 1.15).height(fonte * 1.15)
           .position({ x: ex - fonte * 0.575, y: ey - fonte * 0.575 })
           .fillColor("#1d1430").fillOpacity(0.92)
           .strokeColor(OURO).strokeOpacity(0.9).strokeWidth(2)).build());
-        add("exclamacao", { v: 2, fonte: Math.round(fonte), agindo: combate.agindoId === c.tokenId }, (b) => b.aplicar(
+        add("exclamacao", { fonte: Math.round(fonte), raioArco: Math.round(raioArco), agindo: combate.agindoId === c.tokenId }, (b) => b.aplicar(
           textoItem("!", { x: ex, y: ey }, fonte,
             combate.agindoId === c.tokenId ? OURO : "#f3e5bb", fonte)).build());
       }
       // Ícone de alvo
-      if (combate.alvoId === c.tokenId || (combate.alvosIds ?? []).includes(c.tokenId)) {
+      if ((combate.alvosIds ?? []).includes(c.tokenId)) {
         const fonte = Math.max(20, raio * 0.55);
-        add("alvo", { v: 2, fonte: Math.round(fonte) }, (b) => b.aplicar(
+        add("alvo", { fonte: Math.round(fonte), raioArco: Math.round(raioArco) }, (b) => b.aplicar(
           textoItem("◎", { x: centro.x - raioArco * 0.82, y: centro.y - raioArco - fonte * 0.45 }, fonte, "#e05260", fonte)).build());
       }
       // Ícones pequenos de condições ativas (canto inferior esquerdo)
-      ficha.condicoes.slice(0, 4).forEach((condicao, i) => {
+      [...new Set(ficha.condicoes)].slice(0, 4).forEach((condicao, i) => {
         const r = Math.max(10, raio * 0.2);
         const cx = centro.x - raioArco + r + i * r * 2.3;
         const cy = centro.y + raioArco + r * 0.4;
-        add(`condicao-${condicao}`, { i, r: Math.round(r), sangrando: condicao === "Sangrando" ? ficha.sangrando : 0 },
+        add(`condicao-${condicao}`, { i, r: Math.round(r), raioArco: Math.round(raioArco), sangrando: condicao === "Sangrando" ? marcasSangrando(ficha) : 0 },
           (b) => b.aplicar(buildShape()
             .shapeType("CIRCLE").width(r * 2).height(r * 2)
             .position({ x: cx - r, y: cy - r })
             .fillColor("#241a3d").fillOpacity(0.92)
             .strokeColor("#e05260").strokeOpacity(0.85).strokeWidth(1.5)).build());
-        add(`condicao-txt-${condicao}`, { i, r: Math.round(r), sangrando: condicao === "Sangrando" ? ficha.sangrando : 0 },
+        add(`condicao-txt-${condicao}`, { i, r: Math.round(r), raioArco: Math.round(raioArco), sangrando: condicao === "Sangrando" ? marcasSangrando(ficha) : 0 },
           (b) => b.aplicar(textoItem(
-            condicao === "Sangrando" && ficha.sangrando > 1 ? `Sa${ficha.sangrando}` : siglaCondicao(condicao),
+            condicao === "Sangrando" && marcasSangrando(ficha) > 1 ? `Sa${marcasSangrando(ficha)}` : siglaCondicao(condicao),
             { x: cx, y: cy }, r * 0.95, "#ffd9de", r * 2)).build());
       });
     }
   }
 
-  // Inclui resíduos de versões anteriores (bolinhas etc.): qualquer item com
-  // a metadata de indicador OU com o nome de indicador, mesmo sem chave —
-  // fora de combate desejados é vazio e tudo isso é apagado na sincronização.
-  const existentes = await OBR.scene.items.getItems(
-    (i) => !!(i.metadata as Record<string, unknown>)[INDICADOR_KEY]
-      || i.name === "Degraus de Dados · indicador",
-  ).catch(() => [] as Item[]);
-  const porChave = new Map<string, Item>();
+  // Existentes são os itens LOCAIS deste cliente com a nossa metadata —
+  // limpeza só por metadado nosso, nunca por nome.
+  const existentes = await OBR.scene.local.getItems(
+    (i) => !!(i.metadata as Record<string, unknown>)[INDICADOR_KEY],
+  );
+  const porId = new Map<string, Item>();
   const apagar: string[] = [];
   for (const item of existentes) {
-    const meta = (item.metadata as Record<string, { chave: string; assinatura: string }>)[INDICADOR_KEY];
-    if (!meta?.chave || porChave.has(meta.chave)) { apagar.push(item.id); continue; }
-    porChave.set(meta.chave, item);
+    if (porId.has(item.id)) { apagar.push(item.id); continue; }
+    porId.set(item.id, item);
   }
   const criar: Item[] = [];
-  const chavesDesejadas = new Set(desejados.map((d) => d.chave));
-  for (const [chave, item] of porChave) {
-    if (!chavesDesejadas.has(chave)) apagar.push(item.id);
+  const idsDesejados = new Set(desejados.map((d) => d.id));
+  for (const id of porId.keys()) {
+    if (!idsDesejados.has(id)) apagar.push(id);
   }
   for (const d of desejados) {
-    const atual = porChave.get(d.chave);
+    const atual = porId.get(d.id);
     const meta = atual ? (atual.metadata as Record<string, { assinatura: string }>)[INDICADOR_KEY] : null;
     if (atual && meta?.assinatura === d.assinatura) continue;
     if (atual) apagar.push(atual.id);
     criar.push(d.construir());
   }
-  if (apagar.length) await OBR.scene.items.deleteItems(apagar).catch(() => undefined);
-  if (criar.length) await OBR.scene.items.addItems(criar).catch(() => undefined);
+  if (apagar.length) await OBR.scene.local.deleteItems([...new Set(apagar)]);
+  for (let i = 0; i < criar.length; i += 100) {
+    await OBR.scene.local.addItems(criar.slice(i, i + 100));
+  }
 }

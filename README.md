@@ -1,110 +1,129 @@
 # Degraus de Dados — extensão para Owlbear Rodeo
 
-Protótipo funcional (MVP) da extensão própria do sistema homebrew **Degraus de Dados**
-(Beta v1.6, autoria de Ilbert S. Ferreira) para o Owlbear Rodeo. Sem servidor e sem custo:
-a ficha mora nos metadados do token, o estado de combate nos metadados da sala e as
-rolagens são anunciadas para toda a sala via broadcast + notificação.
+Extensão própria do sistema homebrew **Degraus de Dados** (Beta v1.6, autoria de
+Ilbert S. Ferreira) para o Owlbear Rodeo. Um único plugin com tudo do sistema,
+sem servidor e sem custo: a ficha mora nos metadados do token, o estado de
+combate e o chat nos metadados da sala.
 
-## O que tem
+## Como joga
 
-Painel em pt-BR (tema dark fantasy roxo) com 4 abas:
+- **Ficha** — criação guiada com validação que já é a própria ficha (personagem
+  ou ameaça Lacaio/Comum/Elite/Chefe), atributos clicáveis com rolagem inline na
+  escada de dados (−4..+4), PV/PM, talentos e equipamentos estruturados e
+  editáveis (módulos do catálogo ou personalizados, dados de dano/bloqueio),
+  riqueza, cicatrizes (só o mestre altera) e referência rápida da v1.6.
+- **Combate no token** — ao iniciar o combate, a ferramenta de combate própria
+  captura o clique no token viável (exclamação discreta) e abre o menu de ações
+  ao lado dele: Ações, Ações Complexas, Reações, Movimento (aura de 6 espaços,
+  grade quadrada ou hexagonal) e Talentos, com opções impossíveis escondidas
+  por alcance. Clicar fora devolve a vez ao grupo. Falha não corta o turno:
+  decide para onde a iniciativa vai ao encerrar. Fôlego de Combate e Dívida
+  Tática são automáticos.
+- **Ataque e reação** — atacar/talento com teste entra em mira, o clique escolhe
+  o alvo (ícone ◎, área inclusive), o menu de reação sobe no alvo
+  (Esquivar/Bloquear/talento de reação/não reagir), crítico pede
+  Impacto/Abertura, e dano, PM, PA/PAr e condições são descontados
+  automaticamente. Cancelar existe em todo menu.
+- **Indicadores nos tokens** (só em combate) — arco superior vermelho de PV
+  (escurece abaixo de 50%), arco inferior azul de PM, letras **A** (PA) à
+  esquerda e **R** (PAr) à direita em laranja, exclamação de quem pode agir,
+  ícone de alvo e ícones de condição. São itens **locais** de cada cliente
+  (modelo Owl Trackers): números de ameaça só existem no cliente do mestre.
+- **Botão direito** — quatro microfunções: **Agir** (insere na iniciativa se
+  preciso e abre o menu), **Ficha** (abre a ficha ou a criação guiada),
+  **Adicionar aos Aliados** e **Adicionar às Ameaças** (aceitam a seleção
+  múltipla da ferramenta de seleção natural).
+- **Iniciativa** — grupos Aliados/Ameaças, quem já agiu, rodada automática,
+  botão Menu por combatente e destrave de ação pendente pelo mestre.
+- **Chat da mesa** — histórico compartilhado e persistente da sala (rolagens,
+  dano, talentos, PV/PM gastos, fim de turno); ameaça aparece só pelo dano
+  sofrido, sem PV total.
+- **Bastidores** — condições, Dívida, Fôlego e PA/PAr por combatente; o mestre
+  liga/desliga condições ali.
 
-- **Ficha** — lista os tokens da camada CHARACTER da cena; a ficha é salva nos metadados
-  do item (chave `com.degrausdedados/ficha`) e acompanha o token entre cenas.
-  Ancestralidade/Origem/Profissão, nível, XP, FOR/DES/INT/VON (9–14) com modificador
-  (valor − 10) e CD passiva automáticos, PV/PM/PA/PAr/Dívida/Cicatrizes/Sangrando com
-  botões +/−, condições, armadura/escudo, riqueza + dado, talentos e inventário editáveis.
-  Token sem ficha: botão "Criar ficha" (N1 padrão) ou preset "O Invocado".
-- **Escada** — por atributo, seletor de degrau −4..+4 (Desvantagem/Vantagem) mostrando os
-  dados do degrau (2d4 … 2d8 base … 2d12), campo de CD, botão Rolar com dados individuais,
-  total e grau (Crítico/Sucesso/Falha/Falha Crítica). A rolagem é enviada para a sala
-  (broadcast + notificação) e fica no log da aba. Também: dano com Piso de Dano opcional
-  (alvo único vs área), bloqueio pelo dado da armadura e Dado de Riqueza (deteriora ao
-  rolar 1 e atualiza a ficha).
-- **Combate** — iniciativa dinâmica por grupo (Aliados/Inimigos), estado compartilhado nos
-  metadados da sala (`com.degrausdedados/combate`), sincronizado entre todos: quem já agiu,
-  qual grupo tem a iniciativa, concluir turno sem falha (mantém) ou com falha (passa ao
-  outro grupo), nova rodada automática quando todos agem, Fôlego de Combate por combatente
-  e marcação de Chefe (com a nota da regra especial).
-- **Referência** — resumo rápido da v1.6.
-
-Extras: menu de contexto no token ("Ficha Degraus de Dados") abre a ficha daquele token;
-rolagens de outros jogadores aparecem como notificação mesmo com o painel fechado
-(página de fundo). **Modo demo:** fora do Owlbear, o painel roda com dados locais
+Fora de combate não há menu de token: clicar abre a ficha e os talentos rolam
+de lá. **Modo demo:** fora do Owlbear, o painel roda com dados locais
 (localStorage) e tokens de exemplo — dá para testar a UI sem sala.
+
+## Arquitetura
+
+Três vias de interação, e só: ferramenta de combate (clique no token), botão
+direito (Agir + microfunções) e seleção sincronizando o painel. Toda escrita
+de estado é uma operação nomeada em `src/estado-core.ts` que relê os metadados
+imediatamente antes de gravar e aplica só o delta; falha de gravação é
+notificada e propagada, nunca silenciosa. (Os metadados do Owlbear não têm
+transação: relêr + delta reduz a corrida a quase nada, mas dois clientes
+gravando no mesmo instante ainda podem se sobrescrever.)
+
+```
+public/manifest.json   manifesto da extensão (URLs versionadas ?v=NNN)
+public/icon.svg        ícone próprio
+index.html             painel (action popover; também menu/reação via ?menu=/?reacao=)
+background.html        página de fundo (ferramenta, menus, indicadores, câmera)
+src/config.ts          regras v1.6 num lugar só (listas e fórmulas)
+src/logic.ts           escada de dados, graus, piso de dano, riqueza — testado
+src/criacao.ts         criação guiada com validação — testado
+src/model.ts           tipos Ficha/Combate, presets, normalização/migração
+src/combate-logic.ts   iniciativa, alcance (quadrado/hex), indicadores puros — testado
+src/resolucao.ts       resolução automática de ataque/reação — testado
+src/estado-core.ts     operações nomeadas de estado (sem Owlbear) — testado
+src/estado.ts          adaptadores: Owlbear e demo local
+src/menu-token.ts      abertura única do popover do menu do token
+src/indicadores.ts     desenho local sobre os tokens (scene.local)
+src/main.ts            painel (ficha, iniciativa, chat, bastidores, menu, reação)
+src/background.ts      ferramenta de combate, botão direito, sincronização
+src/versao.ts          versão + cache-bust das URLs
+scripts/bump-versao.mjs  bump de versão em um comando
+tests/                 testes automatizados (node --test)
+ESPECIFICACAO-v0.3.md  especificação de design e decisões do Ilbert
+PLANO-LIMPEZA-v0.4.md  plano da limpeza v0.4 (auditoria + pesquisa)
+```
 
 ## Rodar local
 
 ```bash
 npm install
 npm run dev      # http://localhost:5173 — abre em modo demo
-npm test         # testes da lógica (escada, graus, piso, fôlego…)
+npm test         # testes da lógica e das operações de estado
 npm run build    # gera dist/ estático (sem CDN em runtime)
 npm run preview  # serve o dist/ em http://localhost:4173
 ```
 
 ## Instalar no Owlbear
 
-A extensão precisa estar hospedada em HTTPS com URL estável (o `manifest.json` na raiz).
-Para testar na sua sala antes de publicar, sirva o `dist/` localmente e use a URL local —
-o Owlbear aceita manifest em `http://localhost:4173/manifest.json` para desenvolvimento
-(no seu próprio navegador).
+A extensão é hospedada no GitHub Pages do repositório
+`ilsanfer/Degrau-de-dados-owlbear` (pasta `docs/`).
 
 1. No Owlbear, abra seu perfil → **Extensions** → **+** (Add Custom Extension).
-2. Cole a URL do manifest (local p/ teste ou a pública depois de hospedar) e confirme.
+2. Cole a URL do manifest versionada:
+   `https://ilsanfer.github.io/Degrau-de-dados-owlbear/manifest.json?v=040`
 3. Entre na sala, abra **Extras → Extensions** e ative **Degraus de Dados**.
-4. O ícone aparece no canto superior esquerdo para você e para os jogadores da sala
-   (jogadores não precisam instalar nada).
+4. O ícone aparece para você e para os jogadores da sala (jogadores não
+   precisam instalar nada).
 
-> Os caminhos do manifest (`/index.html`, `/background.html`, `/icon.svg`) são relativos à
-> raiz do domínio. Hospede na raiz (ex.: site de usuário do GitHub Pages, Cloudflare Pages,
-> Netlify) ou ajuste os caminhos se publicar numa subpasta.
+## Publicar uma versão nova
 
-## Estrutura
+O Owlbear cacheia `background_url` e `action.popover` do manifest entre
+versões quando a URL não muda, então toda URL carrega `?v=NNN` (versão sem
+pontos). O bump é um comando só:
 
+```bash
+npm run bump -- 0.4.1   # package.json + manifest (version e ?v=) + src/versao.ts
+npm test && npm run build
 ```
-public/manifest.json   manifesto da extensão (manifest_version 1, popover 420×640)
-public/icon.svg        ícone próprio (escada + dado, roxo)
-index.html             painel (action popover)
-background.html        página de fundo (menu de contexto + notificações)
-src/logic.ts           regras puras v1.6 (escada, graus, piso, fôlego…) — testado
-src/model.ts           tipos Ficha/Combate, presets, normalização
-src/store.ts           acesso ao Owlbear (SDK oficial) ou modo demo (localStorage)
-src/main.ts            UI das 4 abas
-src/background.ts      menu de contexto + listener de rolagens
-tests/logic.test.ts    testes automatizados (node --test)
-dist/                  build estático pronto para hospedar
-```
+
+Depois copie `dist/` para `docs/`, publique e reinstale na sala com
+`manifest.json?v=NNN`. Processo de teste do Ilbert: a cada versão, apagar a
+sala de teste, criar uma nova e inserir só o plugin atualizado.
 
 ## Limitações conhecidas
 
-- Rolagens são texto/broadcast (sem dados 3D próprios; integração futura possível com Dice+).
-- Metadados são visíveis para quem está na sala — não guarde segredos de mestre na ficha.
-- Sem barras de PV/PM desenhadas sobre o token nesta versão (Owl Trackers cobre isso hoje);
-  a ficha é a fonte da verdade dos números.
-- Condições/Dívida/iniciativa são assistidas pela UI, mas as regras continuam sendo
-  aplicadas pela mesa (sem automação total de combate).
-- Manutenção nossa: mudanças futuras no SDK do Owlbear podem exigir ajuste.
-
-## Próximos passos para publicar
-
-1. Testar o manifest local na sala real (ficha num token, rolagem, combate com 2 navegadores).
-2. Escolher hospedagem gratuita (GitHub Pages / Cloudflare Pages / Netlify) e publicar o `dist/`.
-3. Instalar na sala pela URL pública definitiva e aposentar os presets locais do Rumble!.
-
-## Publicar uma versão nova (cache-bust obrigatório)
-
-O Owlbear cacheia `background_url` e `action.popover` do manifest entre
-versões quando a URL não muda (na v0.3.1 a sala rodou o código da v0.3.0 por
-isso). A cada release:
-
-1. Suba `version` em `public/manifest.json` e `package.json`.
-2. Suba a query `?v=NNN` (versão sem pontos) em **todas** as URLs do
-   `public/manifest.json` (`icon`, `background_url`, `action.icon`,
-   `action.popover`) e as constantes `VERSAO`/`VERSAO_QUERY` em
-   `src/versao.ts` — o código deriva as URLs de menu/ficha/ícone preservando
-   essa query.
-3. `npm test && npm run build` — os assets JS/CSS do Vite já saem com hash no
-   nome (`assets/main-<hash>.js`), então não precisam de query.
-4. Copie `dist/` para `docs/`, publique e reinstale na sala com
-   `manifest.json?v=NNN`.
+- Metadados são visíveis para quem está na sala — números de ameaça são
+  escondidos na interface e nos indicadores locais, mas a ficha em si é
+  legível por quem inspecionar os metadados. Nada de segredo de mestre.
+- O menu de reação abre no cliente de quem iniciou a ação (o SDK não
+  identifica o dono do token alvo de forma confiável); em área, o mestre
+  resolve um alvo por vez.
+- Área é centrada no token clicado, não em ponto livre do mapa.
+- Rolagens são texto/chat, sem dados 3D próprios (integração futura possível
+  com Dice+).

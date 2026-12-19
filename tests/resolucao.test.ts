@@ -4,7 +4,7 @@ import { fichaPadrao, equipamentoDoKit, talentoVazio } from "../src/model.ts";
 import type { Ficha } from "../src/model.ts";
 import {
   aplicarSangramento, bloqueiosGratuitos, cobrarReacao, degrauCondicoes,
-  raioAreaQuadrados, resolverAtaque, tokensNaArea,
+  raioAreaQuadrados, resolverAtaque,
 } from "../src/resolucao.ts";
 
 /** RNG determinístico: devolve os valores da fila (0..1). */
@@ -116,7 +116,7 @@ test("PV 0: Fora de Combate + cicatriz (teto 3); sangramento cobra no turno", ()
   assert.equal(s.alvo.pv.atual, 0);
   assert.ok(s.alvo.condicoes.includes("Fora de Combate"));
   assert.equal(s.alvo.cicatrizes, 3);
-  const sangrando = lutador("S", 5); sangrando.sangrando = 2;
+  const sangrando = lutador("S", 5); sangrando.condicoes = ["Sangrando", "Sangrando"];
   const r = aplicarSangramento(sangrando);
   assert.equal(r.ficha.pv.atual, 3); assert.ok(r.eventos.length >= 1);
 });
@@ -131,13 +131,7 @@ test("talento de reação cobra PM e define CD pelo atributo do teste", () => {
   assert.equal(s.falhou, true); assert.equal(s.alvo.pm.atual, 6);
 });
 
-test("área: raio do texto e tokens dentro do raio", () => {
+test("área: raio do texto de alcance do talento", () => {
   assert.equal(raioAreaQuadrados("Área 3q"), 3);
   assert.equal(raioAreaQuadrados("Curto (6q)"), 0);
-  const toks = [
-    { id: "a", posicao: { x: 0, y: 0 } },
-    { id: "b", posicao: { x: 300, y: 0 } },
-    { id: "c", posicao: { x: 900, y: 0 } },
-  ];
-  assert.deepEqual(tokensNaArea({ x: 0, y: 0 }, toks, 3, 150).map((t) => t.id), ["a", "b"]);
 });

@@ -1,11 +1,10 @@
-// Resolução automática de combate (etapa 3) — lógica pura, sem Owlbear.
+// Resolução automática de combate — lógica pura, sem Owlbear.
 // Defesa escolhida pelo alvo define CD/atributo; bloqueio é acerto automático;
 // condições semiautomáticas; PV 0 => Fora de Combate + cicatriz.
 import { aplicarPisoDeDano, grauDoTeste, rolarDado, rolarTeste, ROTULO_GRAU } from "./logic.ts";
 import type { Grau, ResultadoTeste, Rng } from "./logic.ts";
+import { marcasSangrando } from "./model.ts";
 import type { Atributo, Ficha, Talento } from "./model.ts";
-import { distanciaEspacos } from "./combate-logic.ts";
-import type { TipoGrade } from "./combate-logic.ts";
 
 export type Defesa = "esquiva" | "bloqueio" | "nenhuma" | "talento";
 
@@ -186,9 +185,10 @@ export function resolverAtaque(e: EntradaResolucao): SaidaResolucao {
 export function aplicarSangramento(ficha: Ficha): { ficha: Ficha; eventos: string[] } {
   const f = structuredClone(ficha);
   const eventos: string[] = [];
-  if (f.sangrando > 0 && f.pv.atual > 0) {
-    eventos.push(`${f.nome} sangra no início do turno (${f.sangrando} marca${f.sangrando > 1 ? "s" : ""})`);
-    aplicarDano(f, f.sangrando, eventos);
+  const marcas = marcasSangrando(f);
+  if (marcas > 0 && f.pv.atual > 0) {
+    eventos.push(`${f.nome} sangra no início do turno (${marcas} marca${marcas > 1 ? "s" : ""})`);
+    aplicarDano(f, marcas, eventos);
   }
   return { ficha: f, eventos };
 }
@@ -198,14 +198,6 @@ export function raioAreaQuadrados(alcance: string | undefined): number {
   const s = (alcance ?? "").toLowerCase();
   const m = s.match(/[áa]rea[^0-9]*(\d+)\s*q/) ?? s.match(/raio[^0-9]*(\d+)\s*q/);
   return m ? Number(m[1]) : 0;
-}
-
-export function tokensNaArea<T extends { id: string; posicao?: { x: number; y: number } }>(
-  centro: { x: number; y: number }, tokens: T[], raioQ: number, dpi: number,
-  tipo: TipoGrade = "SQUARE",
-): T[] {
-  if (!raioQ || !dpi) return [];
-  return tokens.filter((t) => t.posicao && distanciaEspacos(centro, t.posicao, dpi, tipo) <= raioQ + 0.5);
 }
 
 /** Dado de dano citado no efeito do talento (ex.: "causa 1d8 de dano"). */

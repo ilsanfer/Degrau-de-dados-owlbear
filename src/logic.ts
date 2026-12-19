@@ -98,24 +98,3 @@ export function deteriorarRiqueza(dadoAtual: number, resultado: number): { dado:
   return { dado: 4, esgotou: true };
 }
 
-/**
- * Fôlego de Combate + Dívida Tática: PA/PAr restauram no fim do turno ativo,
- * descontando a dívida na ordem PAr → 1º PA → 2º PA. Retorna recursos do próximo turno.
- */
-export function aplicarFolego(divida: number): { pa: number; par: number; divida: number } {
-  let pa = 2;
-  let par = 1;
-  let d = Math.max(0, Math.min(3, Math.trunc(divida) || 0));
-  if (d >= 1) par = 0;
-  if (d >= 2) pa = 1;
-  if (d >= 3) pa = 0;
-  return { pa, par, divida: 0 };
-}
-
-export function pvInicial(forca: number, destreza: number): number {
-  return 15 + Math.max(0, Math.max(forca, destreza) - 10);
-}
-
-export function pmInicial(inteligencia: number, vontade: number): number {
-  return 8 + Math.max(0, Math.max(inteligencia, vontade) - 10);
-}

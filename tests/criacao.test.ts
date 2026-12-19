@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { pvPmMaximos } from "../src/config.ts";
 import { construirFicha, rascunhoPadrao, validarCriacao } from "../src/criacao.ts";
-import { normalizarFicha } from "../src/model.ts";
+import { marcasSangrando, normalizarFicha } from "../src/model.ts";
 
 function rascunhoValido() {
   const r = rascunhoPadrao("Teste");
@@ -92,4 +92,21 @@ test("normalizar lixo retorna null; ficha v2 passa intacta", () => {
   const deNovo = normalizarFicha(JSON.parse(JSON.stringify(f)), "Teste")!;
   assert.equal(deNovo.talentos[1].nome, "Véu Roxo");
   assert.equal(deNovo.equipamentos.length, f.equipamentos.length);
+});
+
+test("regressão: bloqueios grátis do escudo sobrevivem à normalização", () => {
+  const f = construirFicha(rascunhoValido());
+  f.bloqueiosGratisUsados = 1;
+  const deNovo = normalizarFicha(JSON.parse(JSON.stringify(f)), "Teste")!;
+  assert.equal(deNovo.bloqueiosGratisUsados, 1);
+});
+
+test("Sangrando fonte única: contador legado vira marcas na lista de condições", () => {
+  const antiga = { ...construirFicha(rascunhoValido()), sangrando: 2, condicoes: ["Exposto"] };
+  const f = normalizarFicha(antiga, "Teste")!;
+  assert.equal(marcasSangrando(f), 2);
+  assert.ok(f.condicoes.includes("Exposto"));
+  assert.equal("sangrando" in f, false);
+  const ambas = { ...construirFicha(rascunhoValido()), sangrando: 1, condicoes: ["Sangrando", "Sangrando", "Sangrando"] };
+  assert.equal(marcasSangrando(normalizarFicha(ambas, "Teste")!), 3);
 });

@@ -1,10 +1,10 @@
-// Lógica pura do combate (etapa 2) — sem dependência do Owlbear.
+// Lógica pura do combate — sem dependência do Owlbear.
 // Fluxo aprovado pelo Ilbert: falha não corta o turno, só decide para onde a
 // iniciativa vai ao encerrar; movimento gasta PAr primeiro, depois PA.
 import type { Combatente, EstadoCombate, Grupo } from "./model.ts";
 
 export function grupoOposto(g: Grupo): Grupo {
-  return g === "aliados" ? "inimigos" : "aliados";
+  return g === "aliados" ? "ameacas" : "aliados";
 }
 
 /** Quem pode agir agora: grupo com a iniciativa e que ainda não agiu na rodada. */
@@ -88,7 +88,7 @@ export function paParMaximos(tipo: "personagem" | "ameaca", categoria?: string):
 
 export type TipoGrade = "SQUARE" | "HEX_VERTICAL" | "HEX_HORIZONTAL" | "DIMETRIC" | "ISOMETRIC";
 
-/** Distância em quadrados (Chebyshev: diagonal conta 1), como a grade do Owlbear. */
+/** Distância em espaços quadrados (Chebyshev: diagonal conta 1). */
 export function distanciaQuadrados(
   a: { x: number; y: number }, b: { x: number; y: number }, dpi: number,
 ): number {
@@ -149,7 +149,7 @@ export function pontosAura(
   });
 }
 
-/** Alcance máximo em quadrados a partir do texto da arma/talento. */
+/** Alcance máximo em espaços a partir do texto da arma/talento. */
 export function alcanceMaxQuadrados(alcance: string | undefined): number {
   const s = (alcance ?? "").toLowerCase();
   const numero = s.match(/(\d+)\s*q/);
@@ -300,4 +300,37 @@ export function adicionarAoGrupo(
     }
   }
   return { estado, adicionados, movidos, jaEstavam };
+}
+
+/**
+ * Remove combatentes cujo token sumiu da cena e limpa referências a eles
+ * (agindo, aura, alvos, ação pendente). Puro; retorna os removidos.
+ */
+export function removerCombatentesAusentes(
+  c: EstadoCombate, idsExistentes: ReadonlySet<string>,
+): { estado: EstadoCombate; removidos: Combatente[] } {
+  const removidos = c.combatentes.filter((x) => !idsExistentes.has(x.tokenId));
+  if (!removidos.length) return { estado: c, removidos };
+  const estado: EstadoCombate = structuredClone(c);
+  const fora = new Set(removidos.map((x) => x.tokenId));
+  estado.combatentes = estado.combatentes.filter((x) => !fora.has(x.tokenId));
+  if (estado.agindoId && fora.has(estado.agindoId)) estado.agindoId = null;
+  if (estado.auraMovimentoId && fora.has(estado.auraMovimentoId)) estado.auraMovimentoId = null;
+  estado.alvosIds = (estado.alvosIds ?? []).filter((id) => !fora.has(id));
+  if (estado.pendente && (fora.has(estado.pendente.atacanteId)
+    || estado.pendente.alvoIds.some((id) => fora.has(id)))) {
+    estado.pendente = null;
+    estado.alvosIds = [];
+  }
+  return { estado, removidos };
+}
+
+/** Id determinístico do indicador local de um token (um por papel). */
+export function idIndicador(tokenId: string, papel: string): string {
+  return `com.degrausdedados.indicador.${tokenId}.${papel}`;
+}
+
+/** Números sobre o token: aliados sempre; ameaças só no cliente do mestre. */
+export function mostrarNumeros(grupo: Grupo, ehGM: boolean): boolean {
+  return grupo === "aliados" || ehGM;
 }
