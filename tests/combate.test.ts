@@ -3,7 +3,9 @@ import assert from "node:assert/strict";
 import {
   aplicarFolegoMax, comExclamacao, corArcoPv, destinoIniciativa, distanciaQuadrados,
   encerrarTurnoEstado, gastarMovimento, opcaoDentroDoAlcance, paParMaximos, pontosArco, proporcao,
+  adicionarAoGrupo, tokenSobClique,
 } from "../src/combate-logic.ts";
+import { combatePadrao } from "../src/model.ts";
 import type { EstadoCombate } from "../src/model.ts";
 
 function estado(): EstadoCombate {
@@ -130,8 +132,8 @@ test("quadrada mantém Chebyshev; aura hex tem 6 lados orientados", () => {
 });
 
 test("cache-bust: comVersao acrescenta ?v= e preserva existente", () => {
-  assert.equal(VERSAO_QUERY, "033");
-  assert.match(comVersao("https://x.test/index.html", { menu: "abc" }), /\?v=033&menu=abc$/);
+  assert.equal(VERSAO_QUERY, "034");
+  assert.match(comVersao("https://x.test/index.html", { menu: "abc" }), /\?v=034&menu=abc$/);
   assert.match(comVersao("https://x.test/index.html?v=031"), /\?v=031$/);
 });
 
@@ -145,4 +147,32 @@ test("motivoSelecaoIgnorada explica cada barreira e libera o viável", () => {
   assert.match(motivoSelecaoIgnorada(c, "pj1")!, /já agiu/);
   c.ativo = false;
   assert.match(motivoSelecaoIgnorada(c, "pj2")!, /não ativo/);
+});
+
+test("tokenSobClique: mais próximo dentro do raio, fora retorna null", () => {
+  const cands = [
+    { tokenId: "a", posicao: { x: 0, y: 0 }, raio: 75 },
+    { tokenId: "b", posicao: { x: 60, y: 0 }, raio: 75 },
+  ];
+  assert.equal(tokenSobClique(cands, { x: 50, y: 0 })?.tokenId, "b");
+  assert.equal(tokenSobClique(cands, { x: -70, y: 0 })?.tokenId, "a");
+  assert.equal(tokenSobClique(cands, { x: 500, y: 500 }), null);
+});
+
+test("adicionarAoGrupo: seleção múltipla, move de grupo, não inicia combate", () => {
+  const base = combatePadrao();
+  const r1 = adicionarAoGrupo(base, [
+    { tokenId: "1", nome: "PJ1" }, { tokenId: "2", nome: "PJ2" },
+  ], "aliados");
+  assert.equal(r1.adicionados, 2);
+  assert.equal(r1.estado.ativo, false);
+  const r2 = adicionarAoGrupo(r1.estado, [
+    { tokenId: "2", nome: "PJ2" }, { tokenId: "3", nome: "Lacaio", chefe: false },
+  ], "inimigos");
+  assert.equal(r2.movidos, 1);
+  assert.equal(r2.adicionados, 1);
+  assert.equal(r2.estado.combatentes.find((x) => x.tokenId === "2")?.grupo, "inimigos");
+  const r3 = adicionarAoGrupo(r2.estado, [{ tokenId: "3", nome: "Lacaio" }], "inimigos");
+  assert.equal(r3.jaEstavam, 1);
+  assert.equal(r3.estado.combatentes.length, 3);
 });

@@ -1,5 +1,6 @@
 import OBR from "@owlbear-rodeo/sdk";
-import { distanciaEspacos, motivoSelecaoIgnorada, rotuloGrupo, TipoGrade } from "./combate-logic";
+import { adicionarAoGrupo, distanciaEspacos, motivoSelecaoIgnorada, rotuloGrupo, tokenSobClique, TipoGrade } from "./combate-logic";
+import type { Grupo } from "./model";
 import { urlPagina } from "./versao";
 import { sincronizarIndicadores } from "./indicadores";
 import {
@@ -12,7 +13,7 @@ import {
 // menu contextual ao selecionar token em combate e câmera sincronizada.
 
 const MENU_ID = "com.degrausdedados/menu-token";
-// URL da página da extensão preservando o ?v=033 do manifest (cache-bust
+// URL da página da extensão preservando o ?v=034 do manifest (cache-bust
 // permanente v0.3.3: sem versão na URL o Owlbear servia o código antigo).
 const urlBase = (params?: Record<string, string>) => urlPagina("index.html", params);
 const log = (...args: unknown[]) => console.info("[Degraus]", ...args);
@@ -128,7 +129,7 @@ function diagnosticarIgnorada(motivo: string) {
 }
 
 /** Marca o token como agindo, foca a câmera de todos e abre o menu de ações. */
-async function ativarToken(id: string) {
+async function ativarToken(id: string, forcar = false) {
   const combate = await lerCombate();
   if (combate.agindoId !== id) {
     combate.agindoId = id;
@@ -142,7 +143,8 @@ async function ativarToken(id: string) {
       void focarCamera(x, y, dpi);
     }
   }
-  if (menuAbertoPara === id) return;
+  if (menuAbertoPara === id && !forcar) return;
+  if (forcar) menuAbertoPara = null;
   if (timerDiagnostico) clearTimeout(timerDiagnostico);
   const alvoDiag = id;
   timerDiagnostico = setTimeout(() => {
@@ -159,6 +161,12 @@ async function ativarToken(id: string) {
     })();
   }, 1000);
   menuAbertoPara = (await abrirPopoverAncorado(urlBase({ menu: id }), id)) ? id : null;
+  if (!menuAbertoPara) {
+    // O popover pode falhar enquanto o menu de contexto ainda fecha (Agir):
+    // uma segunda tentativa curta resolve sem o jogador perceber.
+    await new Promise((r) => setTimeout(r, 400));
+    menuAbertoPara = (await abrirPopoverAncorado(urlBase({ menu: id }), id)) ? id : null;
+  }
   if (menuAbertoPara === id && timerDiagnostico) { clearTimeout(timerDiagnostico); timerDiagnostico = null; }
 }
 
@@ -214,7 +222,200 @@ async function tratarSelecao(selecao: string[] | undefined) {
   await ativarToken(id!);
 }
 
+
+// ---------------- Ferramenta de combate (v0.3.4) ----------------
+// O evento de seleção não chega de forma confiável, então a ferramenta
+// própria captura o clique direto no mapa durante o combate.
+const FERRAMENTA_ID = "com.degrausdedados/ferramenta-combate";
+const MODO_ID = "com.degrausdedados/modo-agir";
+let ferramentaAnterior: string | null = null;
+let ferramentaNossaAtiva = false;
+
+async function sincronizarFerramenta(combate: EstadoCombate) {
+  try {
+    const ativa = await OBR.tool.getActiveTool().catch(() => "");
+    if (combate.ativo && ativa !== FERRAMENTA_ID) {
+      if (ativa) ferramentaAnterior = ativa;
+      await OBR.tool.activateTool(FERRAMENTA_ID);
+      await OBR.tool.activateMode(FERRAMENTA_ID, MODO_ID).catch(() => undefined);
+      ferramentaNossaAtiva = true;
+      log("ferramenta de combate ativada");
+    } else if (!combate.ativo && ativa === FERRAMENTA_ID) {
+      // Volta para a ferramenta que o jogador usava; sem registro, a de
+      // movimento/seleção nativa é o destino natural fora de combate.
+      const destino = ferramentaAnterior && ferramentaAnterior !== FERRAMENTA_ID
+        ? ferramentaAnterior : "rodeo.owlbear.tool/move";
+      await OBR.tool.activateTool(destino).catch(() => undefined);
+      ferramentaNossaAtiva = false;
+      log("ferramenta de combate desativada, voltou para", destino);
+    }
+  } catch (e) {
+    console.warn("[Degraus] sincronizar ferramenta falhou", e);
+  }
+}
+
+/** Clique da ferramenta de combate no mapa. Retorna true = clique consumido. */
+async function cliqueFerramenta(clique: { x: number; y: number }, alvoDiretoId?: string): Promise<boolean> {
+  const combate = await lerCombate();
+  const items = await OBR.scene.items.getItems(
+    (i) => i.layer === "CHARACTER" || i.layer === "MOUNT").catch(() => []);
+  const dpi = (await OBR.scene.grid.getDpi().catch(() => 150)) || 150;
+  const candidatos = items.map((i) => ({
+    tokenId: i.id,
+    posicao: i.position,
+    // Raio generoso: meio espaço vezes a escala, com folga p/ token grande.
+    raio: dpi * 0.62 * Math.max(i.scale?.x ?? 1, i.scale?.y ?? 1, 0.5),
+  }));
+  const sobClique = (alvoDiretoId && candidatos.find((c) => c.tokenId === alvoDiretoId))
+    || tokenSobClique(candidatos, clique);
+
+  if (!combate.ativo) {
+    // Fora de combate a ferramenta não prende o jogador: clique em token
+    // abre a ficha; clique fora não faz nada.
+    if (sobClique) {
+      await OBR.popover.open({
+        id: "com.degrausdedados/ficha-popover",
+        url: urlBase({ token: sobClique.tokenId, aba: "ficha" }),
+        width: 420, height: 640,
+      }).catch(() => undefined);
+      return true;
+    }
+    return false;
+  }
+
+  // Mira em andamento: o clique escolhe o alvo, mesmo caminho da seleção.
+  if (combate.pendente?.aguardando === "mira") {
+    if (sobClique) { await tratarSelecao([sobClique.tokenId]); return true; }
+    return true; // clique fora durante a mira não cancela a ação
+  }
+  if (combate.pendente) return true;
+
+  if (!sobClique) {
+    // Clicar fora devolve as exclamações a todos os viáveis.
+    if (combate.agindoId || menuAbertoPara) {
+      combate.agindoId = null;
+      combate.auraMovimentoId = null;
+      await salvarCombate(combate);
+      menuAbertoPara = null;
+      await OBR.popover.close(MENU_ID).catch(() => undefined);
+      log("clique fora: vez devolvida ao grupo");
+    }
+    return true;
+  }
+
+  const motivo = motivoSelecaoIgnorada(combate, sobClique.tokenId);
+  if (motivo) { diagnosticarIgnorada(motivo); return true; }
+  await ativarToken(sobClique.tokenId, true);
+  return true;
+}
+
+/** Microfunção: insere os tokens selecionados (com ficha) num grupo. */
+async function adicionarSelecionadosAoGrupo(
+  itens: Array<{ id: string; name: string; metadata: Record<string, unknown> }>,
+  grupo: Grupo,
+) {
+  const entradas: Array<{ tokenId: string; nome: string; chefe?: boolean }> = [];
+  let semFicha = 0;
+  for (const item of itens) {
+    const ficha = normalizarFicha(item.metadata[FICHA_KEY], item.name);
+    if (!ficha) { semFicha += 1; continue; }
+    entradas.push({ tokenId: item.id, nome: ficha.nome || item.name, chefe: ficha.categoria === "chefe" });
+  }
+  if (!entradas.length) {
+    await OBR.notification.show(
+      `Degraus: nenhum token com ficha na seleção (${semFicha} sem ficha) — crie a ficha antes.`,
+      "WARNING").catch(() => undefined);
+    return;
+  }
+  const combate = await lerCombate();
+  const r = adicionarAoGrupo(combate, entradas, grupo);
+  await salvarCombate(r.estado);
+  const partes = [
+    r.adicionados ? `${r.adicionados} adicionado(s)` : "",
+    r.movidos ? `${r.movidos} movido(s)` : "",
+    r.jaEstavam ? `${r.jaEstavam} já estava(m)` : "",
+    semFicha ? `${semFicha} sem ficha ficou(aram) de fora` : "",
+  ].filter(Boolean).join(" · ");
+  await OBR.notification.show(
+    `Degraus: ${rotuloGrupo(grupo)} — ${partes}.`,
+    semFicha ? "WARNING" : "INFO").catch(() => undefined);
+  log("adicionar ao grupo", grupo, r);
+}
+
+function registrarFerramentaEMenus() {
+  void OBR.tool.create({
+    id: FERRAMENTA_ID,
+    icons: [{ icon: urlPagina("icon.svg"), label: "Combate — Degraus de Dados" }],
+    defaultMode: MODO_ID,
+  }).catch((e) => console.warn("[Degraus] criar ferramenta falhou", e));
+  void OBR.tool.createMode({
+    id: MODO_ID,
+    icons: [{
+      icon: urlPagina("icon.svg"), label: "Agir (clique no token viável)",
+      filter: { activeTools: [FERRAMENTA_ID] },
+    }],
+    cursors: [{ cursor: "pointer" }],
+    onToolClick: async (_context, event) => {
+      try {
+        return await cliqueFerramenta(event.pointerPosition, event.target?.id);
+      } catch (e) {
+        console.warn("[Degraus] clique da ferramenta falhou", e);
+        return false;
+      }
+    },
+  }).catch((e) => console.warn("[Degraus] criar modo falhou", e));
+  OBR.tool.onToolChange((id) => {
+    ferramentaNossaAtiva = id === FERRAMENTA_ID;
+    if (id && id !== FERRAMENTA_ID) ferramentaAnterior = id;
+  });
+
+  // Microfunções do botão direito, inclusive seleção múltipla (ferramenta
+  // de seleção natural do Owlbear + botão direito no grupo selecionado).
+  const filtroTokens = {
+    min: 1,
+    some: [
+      { key: "layer", value: "CHARACTER", coordinator: "||" as const },
+      { key: "layer", value: "MOUNT" },
+    ],
+  };
+  void OBR.contextMenu.create({
+    id: "com.degrausdedados/adicionar-aliados",
+    icons: [{ icon: urlPagina("icon.svg"), label: "Adicionar aos Aliados — Degraus", filter: filtroTokens }],
+    onClick(context) {
+      void adicionarSelecionadosAoGrupo(context.items, "aliados")
+        .catch((e) => console.warn("[Degraus] adicionar aliados falhou", e));
+    },
+  });
+  void OBR.contextMenu.create({
+    id: "com.degrausdedados/adicionar-ameacas",
+    icons: [{ icon: urlPagina("icon.svg"), label: "Adicionar às Ameaças — Degraus", filter: filtroTokens }],
+    onClick(context) {
+      void adicionarSelecionadosAoGrupo(context.items, "inimigos")
+        .catch((e) => console.warn("[Degraus] adicionar ameaças falhou", e));
+    },
+  });
+  void OBR.contextMenu.create({
+    id: "com.degrausdedados/criar-ficha-menu",
+    icons: [{
+      icon: urlPagina("icon.svg"),
+      label: "Criar ficha — Degraus de Dados",
+      filter: { min: 1, max: 1, every: [{ key: "layer", value: "CHARACTER" }] },
+    }],
+    onClick(context, elementId) {
+      const item = context.items[0];
+      if (!item) return;
+      // Sem ficha: a aba Ficha já abre na criação guiada; com ficha, abre a ficha.
+      void OBR.popover.open({
+        id: "com.degrausdedados/ficha-popover",
+        url: urlBase({ token: item.id, aba: "ficha" }),
+        width: 420, height: 640, anchorElementId: elementId,
+      }).catch(() => undefined);
+    },
+  });
+}
+
 OBR.onReady(() => {
+  registrarFerramentaEMenus();
   void OBR.contextMenu.create({
     id: "com.degrausdedados/ficha-menu",
     icons: [
@@ -284,7 +485,10 @@ OBR.onReady(() => {
         }
         const motivo = motivoSelecaoIgnorada(await lerCombate(), item.id);
         if (motivo) { diagnosticarIgnorada(motivo); return; }
-        await ativarToken(item.id);
+        // Respiro para o menu de contexto fechar antes do popover abrir;
+        // forcar=true porque menuAbertoPara pode estar preso de tentativa anterior.
+        await new Promise((r) => setTimeout(r, 200));
+        await ativarToken(item.id, true);
       })().catch((e) => console.warn("[Degraus] erro no Agir", e));
     },
   });
@@ -337,7 +541,11 @@ OBR.onReady(() => {
     })();
   }, 700);
   OBR.scene.items.onChange(() => agendarSincronizacao());
-  OBR.room.onMetadataChange(() => agendarSincronizacao());
+  OBR.room.onMetadataChange(() => {
+    agendarSincronizacao();
+    void lerCombate().then((c) => sincronizarFerramenta(c));
+  });
   OBR.scene.onReadyChange(() => agendarSincronizacao());
   agendarSincronizacao();
+  void lerCombate().then((c) => sincronizarFerramenta(c));
 });

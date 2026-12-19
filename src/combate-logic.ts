@@ -259,3 +259,45 @@ export function motivoSelecaoIgnorada(c: EstadoCombate, id: string | null): stri
   if (quem.grupo !== c.iniciativa) return `iniciativa está com ${rotuloGrupo(c.iniciativa)}`;
   return null;
 }
+
+/** Token sob o clique da ferramenta de combate: o mais próximo dentro do raio. */
+export function tokenSobClique<T extends { tokenId: string; posicao: { x: number; y: number }; raio: number }>(
+  candidatos: T[], clique: { x: number; y: number },
+): T | null {
+  let melhor: T | null = null;
+  let menorDist = Infinity;
+  for (const c of candidatos) {
+    const d = Math.hypot(c.posicao.x - clique.x, c.posicao.y - clique.y);
+    if (d <= Math.max(c.raio, 1) && d < menorDist) { melhor = c; menorDist = d; }
+  }
+  return melhor;
+}
+
+/**
+ * Insere tokens (com ficha) num grupo da iniciativa, seleção múltipla inclusa.
+ * Quem já está no outro grupo muda de grupo; quem já está no grupo fica.
+ * Não inicia o combate — só monta os grupos.
+ */
+export function adicionarAoGrupo(
+  c: EstadoCombate,
+  entradas: Array<{ tokenId: string; nome: string; chefe?: boolean }>,
+  grupo: Grupo,
+): { estado: EstadoCombate; adicionados: number; movidos: number; jaEstavam: number } {
+  const estado: EstadoCombate = structuredClone(c);
+  let adicionados = 0, movidos = 0, jaEstavam = 0;
+  for (const e of entradas) {
+    const quem = estado.combatentes.find((x) => x.tokenId === e.tokenId);
+    if (!quem) {
+      estado.combatentes.push({ tokenId: e.tokenId, nome: e.nome, grupo, agiu: false, chefe: !!e.chefe });
+      adicionados += 1;
+    } else if (quem.grupo !== grupo) {
+      quem.grupo = grupo;
+      quem.nome = e.nome || quem.nome;
+      if (e.chefe !== undefined) quem.chefe = e.chefe;
+      movidos += 1;
+    } else {
+      jaEstavam += 1;
+    }
+  }
+  return { estado, adicionados, movidos, jaEstavam };
+}
