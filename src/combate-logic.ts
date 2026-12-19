@@ -86,12 +86,67 @@ export function paParMaximos(tipo: "personagem" | "ameaca", categoria?: string):
   }
 }
 
+export type TipoGrade = "SQUARE" | "HEX_VERTICAL" | "HEX_HORIZONTAL" | "DIMETRIC" | "ISOMETRIC";
+
 /** Distância em quadrados (Chebyshev: diagonal conta 1), como a grade do Owlbear. */
 export function distanciaQuadrados(
   a: { x: number; y: number }, b: { x: number; y: number }, dpi: number,
 ): number {
   if (!dpi || dpi <= 0) return 0;
   return Math.max(Math.abs(a.x - b.x), Math.abs(a.y - b.y)) / dpi;
+}
+
+function arredondarAxial(q: number, r: number): { q: number; r: number } {
+  // Cube rounding: arredonda q/r/s mantendo q+r+s=0.
+  const s = -q - r;
+  let rq = Math.round(q), rr = Math.round(r);
+  const rs = Math.round(s);
+  const dq = Math.abs(rq - q), dr = Math.abs(rr - r), ds = Math.abs(rs - s);
+  if (dq > dr && dq > ds) rq = -rr - rs;
+  else if (dr > ds) rr = -rq - rs;
+  return { q: rq, r: rr };
+}
+
+/**
+ * Posição do mundo → coordenadas axiais do hexágono que a contém.
+ * HEX_VERTICAL = ponta para cima, dpi = largura da célula (√3·size);
+ * HEX_HORIZONTAL = ponta para a direita, dpi = altura da célula (√3·size).
+ */
+export function posicaoParaAxial(
+  p: { x: number; y: number }, dpi: number, tipo: TipoGrade,
+): { q: number; r: number } {
+  const size = dpi / Math.sqrt(3);
+  if (tipo === "HEX_HORIZONTAL") {
+    return arredondarAxial((2 / 3 * p.x) / size, (-1 / 3 * p.x + Math.sqrt(3) / 3 * p.y) / size);
+  }
+  return arredondarAxial((Math.sqrt(3) / 3 * p.x - 1 / 3 * p.y) / size, (2 / 3 * p.y) / size);
+}
+
+/** Distância em espaços de grade: Chebyshev no quadrado, hexes no hexagonal. */
+export function distanciaEspacos(
+  a: { x: number; y: number }, b: { x: number; y: number }, dpi: number,
+  tipo: TipoGrade = "SQUARE",
+): number {
+  if (!dpi || dpi <= 0) return 0;
+  if (tipo !== "HEX_VERTICAL" && tipo !== "HEX_HORIZONTAL") return distanciaQuadrados(a, b, dpi);
+  const ha = posicaoParaAxial(a, dpi, tipo);
+  const hb = posicaoParaAxial(b, dpi, tipo);
+  const dq = ha.q - hb.q, dr = ha.r - hb.r;
+  return (Math.abs(dq) + Math.abs(dr) + Math.abs(dq + dr)) / 2;
+}
+
+/** Vértices da aura de movimento: círculo no quadrado, hexágono no hex. */
+export function pontosAura(
+  centro: { x: number; y: number }, raioEspacos: number, dpi: number, tipo: TipoGrade,
+): Array<{ x: number; y: number }> {
+  // Centros vizinhos distam dpi nos dois hex; +0,5 espaço inclui a célula da borda.
+  const raio = (raioEspacos + 0.5) * dpi;
+  if (tipo !== "HEX_VERTICAL" && tipo !== "HEX_HORIZONTAL") return pontosArco(centro, raioEspacos * dpi, 0, 360, 48);
+  const inicio = tipo === "HEX_VERTICAL" ? -90 : 0; // ponta p/ cima ou p/ direita
+  return Array.from({ length: 7 }, (_, i) => {
+    const ang = ((inicio + i * 60) * Math.PI) / 180;
+    return { x: centro.x + raio * Math.cos(ang), y: centro.y + raio * Math.sin(ang) };
+  });
 }
 
 /** Alcance máximo em quadrados a partir do texto da arma/talento. */
@@ -120,10 +175,11 @@ export function opcaoDentroDoAlcance(
   alvos: Array<{ x: number; y: number }>,
   dpi: number,
   temGrade: boolean,
+  tipo: TipoGrade = "SQUARE",
 ): boolean {
   if (!temGrade || !dpi) return true;
   const max = alcanceMaxQuadrados(alcance);
-  return alvos.some((alvo) => distanciaQuadrados(origem, alvo, dpi) <= max);
+  return alvos.some((alvo) => distanciaEspacos(origem, alvo, dpi, tipo) <= max);
 }
 
 export function proporcao(atual: number, max: number): number {

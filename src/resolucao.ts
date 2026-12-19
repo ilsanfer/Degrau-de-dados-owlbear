@@ -4,7 +4,8 @@
 import { aplicarPisoDeDano, grauDoTeste, rolarDado, rolarTeste, ROTULO_GRAU } from "./logic.ts";
 import type { Grau, ResultadoTeste, Rng } from "./logic.ts";
 import type { Atributo, Ficha, Talento } from "./model.ts";
-import { distanciaQuadrados } from "./combate-logic.ts";
+import { distanciaEspacos } from "./combate-logic.ts";
+import type { TipoGrade } from "./combate-logic.ts";
 
 export type Defesa = "esquiva" | "bloqueio" | "nenhuma" | "talento";
 
@@ -201,9 +202,10 @@ export function raioAreaQuadrados(alcance: string | undefined): number {
 
 export function tokensNaArea<T extends { id: string; posicao?: { x: number; y: number } }>(
   centro: { x: number; y: number }, tokens: T[], raioQ: number, dpi: number,
+  tipo: TipoGrade = "SQUARE",
 ): T[] {
   if (!raioQ || !dpi) return [];
-  return tokens.filter((t) => t.posicao && distanciaQuadrados(centro, t.posicao, dpi) <= raioQ + 0.5);
+  return tokens.filter((t) => t.posicao && distanciaEspacos(centro, t.posicao, dpi, tipo) <= raioQ + 0.5);
 }
 
 /** Dado de dano citado no efeito do talento (ex.: "causa 1d8 de dano"). */

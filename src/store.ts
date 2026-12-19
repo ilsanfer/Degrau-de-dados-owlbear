@@ -23,7 +23,9 @@ export interface TokenInfo {
   posicao?: { x: number; y: number };
 }
 
-export interface GradeInfo { dpi: number; temGrade: boolean }
+import type { TipoGrade } from "./combate-logic";
+
+export interface GradeInfo { dpi: number; temGrade: boolean; tipo: TipoGrade }
 
 export interface MensagemRolagem {
   id: string;
@@ -79,12 +81,13 @@ class ObrStore implements Store {
   }
 
   async getGrade(): Promise<GradeInfo> {
-    const [dpi, opacidade] = await Promise.all([
+    const [dpi, opacidade, tipo] = await Promise.all([
       OBR.scene.grid.getDpi().catch(() => 150),
       OBR.scene.grid.getOpacity().catch(() => 1),
+      OBR.scene.grid.getType().catch(() => "SQUARE" as TipoGrade),
     ]);
     // Grade desligada no Owlbear = opacidade 0; aí o menu não filtra por alcance.
-    return { dpi: dpi || 150, temGrade: opacidade > 0 };
+    return { dpi: dpi || 150, temGrade: opacidade > 0, tipo };
   }
 
   async getCombate(): Promise<EstadoCombate> {
@@ -157,7 +160,7 @@ function demoInicial(): DemoData {
 class DemoStore implements Store {
   demo = true;
   async ehGM(): Promise<boolean> { return true; } // demo: selo GM
-  async getGrade(): Promise<GradeInfo> { return { dpi: 150, temGrade: true }; }
+  async getGrade(): Promise<GradeInfo> { return { dpi: 150, temGrade: true, tipo: "SQUARE" }; }
   private data: DemoData;
   private tokenCbs: Array<() => void> = [];
   private combateCbs: Array<(c: EstadoCombate) => void> = [];

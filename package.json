@@ -1,6 +1,6 @@
 {
   "name": "degraus-de-dados-owlbear",
-  "version": "0.3.1",
+  "version": "0.3.2",
   "description": "Extensão Owlbear Rodeo do sistema Degraus de Dados (Beta v1.6)",
   "main": "index.js",
   "scripts": {

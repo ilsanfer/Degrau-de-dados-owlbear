@@ -90,3 +90,47 @@ test("terminologia: Ameaças, nunca Inimigos; chat de fim de turno", () => {
   assert.match(textoFimTurno("Fighter", true, "inimigos", 1, 1), /com falha.*iniciativa com Ameaças/);
   assert.match(textoFimTurno("Lacaio", false, "aliados", 1, 2), /sem falha.*Rodada 2 começou/);
 });
+
+import { distanciaEspacos, opcaoDentroDoAlcance as opcaoAlc, pontosAura, posicaoParaAxial } from "../src/combate-logic.ts";
+import { comVersao, VERSAO_QUERY } from "../src/versao.ts";
+
+test("hex vertical (ponta p/ cima): vizinhos distam 1, alcance em espaços", () => {
+  const dpi = 150;
+  const size = dpi / Math.sqrt(3);
+  // centro axial (q,r) -> pixel pointy-top
+  const px = (q: number, r: number) => ({ x: size * Math.sqrt(3) * (q + r / 2), y: size * 1.5 * r });
+  assert.deepEqual(posicaoParaAxial(px(2, 1), dpi, "HEX_VERTICAL"), { q: 2, r: 1 });
+  assert.equal(distanciaEspacos(px(0, 0), px(1, 0), dpi, "HEX_VERTICAL"), 1);
+  assert.equal(distanciaEspacos(px(0, 0), px(0, 1), dpi, "HEX_VERTICAL"), 1);
+  assert.equal(distanciaEspacos(px(0, 0), px(1, -1), dpi, "HEX_VERTICAL"), 1);
+  assert.equal(distanciaEspacos(px(0, 0), px(3, 1), dpi, "HEX_VERTICAL"), 4);
+  assert.equal(distanciaEspacos(px(0, 0), px(6, 0), dpi, "HEX_VERTICAL"), 6);
+  assert.equal(opcaoAlc("Adjacente", px(0, 0), [px(2, 0)], dpi, true, "HEX_VERTICAL"), false);
+  assert.equal(opcaoAlc("Curto (6q)", px(0, 0), [px(6, 0)], dpi, true, "HEX_VERTICAL"), true);
+});
+
+test("hex horizontal (ponta p/ direita): vizinhos distam 1", () => {
+  const dpi = 150;
+  const size = dpi / Math.sqrt(3);
+  const px = (q: number, r: number) => ({ x: size * 1.5 * q, y: size * Math.sqrt(3) * (r + q / 2) });
+  assert.deepEqual(posicaoParaAxial(px(1, 2), dpi, "HEX_HORIZONTAL"), { q: 1, r: 2 });
+  assert.equal(distanciaEspacos(px(0, 0), px(1, 0), dpi, "HEX_HORIZONTAL"), 1);
+  assert.equal(distanciaEspacos(px(0, 0), px(0, 1), dpi, "HEX_HORIZONTAL"), 1);
+  assert.equal(distanciaEspacos(px(0, 0), px(2, -1), dpi, "HEX_HORIZONTAL"), 2);
+  assert.equal(distanciaEspacos(px(0, 0), px(-3, 3), dpi, "HEX_HORIZONTAL"), 3);
+});
+
+test("quadrada mantém Chebyshev; aura hex tem 6 lados orientados", () => {
+  assert.equal(distanciaEspacos({ x: 0, y: 0 }, { x: 300, y: 150 }, 150, "SQUARE"), 2);
+  const v = pontosAura({ x: 0, y: 0 }, 6, 150, "HEX_VERTICAL");
+  assert.equal(v.length, 7);
+  assert.ok(v[0].y < 0 && Math.abs(v[0].x) < 0.001); // ponta para cima
+  const h = pontosAura({ x: 0, y: 0 }, 6, 150, "HEX_HORIZONTAL");
+  assert.ok(h[0].x > 0 && Math.abs(h[0].y) < 0.001); // ponta para a direita
+});
+
+test("cache-bust: comVersao acrescenta ?v= e preserva existente", () => {
+  assert.equal(VERSAO_QUERY, "032");
+  assert.match(comVersao("https://x.test/index.html", { menu: "abc" }), /\?v=032&menu=abc$/);
+  assert.match(comVersao("https://x.test/index.html?v=031"), /\?v=031$/);
+});

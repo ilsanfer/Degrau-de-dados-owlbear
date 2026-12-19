@@ -1,5 +1,6 @@
 import OBR from "@owlbear-rodeo/sdk";
-import { distanciaQuadrados, viaveis } from "./combate-logic";
+import { distanciaEspacos, viaveis, TipoGrade } from "./combate-logic";
+import { urlPagina } from "./versao";
 import { sincronizarIndicadores } from "./indicadores";
 import {
   CANAL_CAMERA, CANAL_ROLAGENS, COMBATE_KEY, EstadoCombate, FICHA_KEY, Ficha,
@@ -11,17 +12,9 @@ import {
 // menu contextual ao selecionar token em combate e câmera sincronizada.
 
 const MENU_ID = "com.degrausdedados/menu-token";
-const URL_PUBLICADA = "https://ilsanfer.github.io/Degrau-de-dados-owlbear/index.html";
-// URL da página da extensão: deriva da própria página de fundo; se o iframe
-// vier com base estranha (about:srcdoc/blob), cai para a URL publicada —
-// era uma causa provável do popover cinza em branco no teste v0.3.0.
-const urlBase = () => {
-  try {
-    const u = new URL("index.html", document.baseURI);
-    if (u.protocol === "https:" || u.protocol === "http:") return u.toString();
-  } catch { /* cai para a publicada */ }
-  return URL_PUBLICADA;
-};
+// URL da página da extensão preservando o ?v=032 do manifest (cache-bust
+// permanente v0.3.2: sem versão na URL o Owlbear servia o código antigo).
+const urlBase = (params?: Record<string, string>) => urlPagina("index.html", params);
 const log = (...args: unknown[]) => console.info("[Degraus]", ...args);
 
 async function lerCombate(): Promise<EstadoCombate> {
@@ -45,8 +38,11 @@ async function sincronizarTudo() {
     const f = normalizarFicha(i.metadata[FICHA_KEY], i.name);
     if (f) fichas.set(i.id, f);
   }
-  const dpi = await OBR.scene.grid.getDpi().catch(() => 150);
-  await sincronizarIndicadores(combate, fichas, dpi || 150).catch(() => undefined);
+  const [dpi, tipo] = await Promise.all([
+    OBR.scene.grid.getDpi().catch(() => 150),
+    OBR.scene.grid.getType().catch(() => "SQUARE" as TipoGrade),
+  ]);
+  await sincronizarIndicadores(combate, fichas, dpi || 150, tipo).catch(() => undefined);
 }
 function agendarSincronizacao() {
   if (timerIndicadores) clearTimeout(timerIndicadores);
@@ -69,6 +65,8 @@ async function focarCamera(x: number, y: number, dpi: number) {
 }
 
 let menuAbertoPara: string | null = null;
+let ultimoErroMenu = "";
+let timerDiagnostico: ReturnType<typeof setTimeout> | null = null;
 async function abrirPopoverAncorado(url: string, tokenId: string, largura = 310, altura = 540): Promise<boolean> {
   const items = await OBR.scene.items.getItems((i) => i.id === tokenId).catch(() => []);
   const token = items[0];
@@ -90,6 +88,7 @@ async function abrirPopoverAncorado(url: string, tokenId: string, largura = 310,
       log("menu aberto ancorado", tokenId, url);
       return true;
     } catch (e) {
+      ultimoErroMenu = `ancorado: ${e instanceof Error ? e.message : String(e)}`;
       console.warn("[Degraus] popover ancorado falhou, tentando central", e);
     }
   }
@@ -110,6 +109,7 @@ async function abrirPopoverAncorado(url: string, tokenId: string, largura = 310,
     log("menu aberto (fallback central)", tokenId, url);
     return true;
   } catch (e) {
+    ultimoErroMenu = `central: ${e instanceof Error ? e.message : String(e)}`;
     console.warn("[Degraus] popover central também falhou", e);
     return false;
   }
@@ -128,13 +128,14 @@ async function tratarSelecao(selecao: string[] | undefined) {
         (i) => i.layer === "CHARACTER" || i.layer === "MOUNT").catch(() => []);
       const centro = items.find((i) => i.id === id)?.position;
       const dpi = (await OBR.scene.grid.getDpi().catch(() => 150)) || 150;
+      const tipoGrade = await OBR.scene.grid.getType().catch(() => "SQUARE" as TipoGrade);
       let alvoIds = [id];
       if (combate.pendente.areaRaioQ > 0 && centro) {
         alvoIds = combate.combatentes
           .filter((c) => c.tokenId !== combate.pendente!.atacanteId)
           .filter((c) => {
             const pos = items.find((i) => i.id === c.tokenId)?.position;
-            return pos && distanciaQuadrados(centro, pos, dpi) <= combate.pendente!.areaRaioQ + 0.5;
+            return pos && distanciaEspacos(centro, pos, dpi, tipoGrade) <= combate.pendente!.areaRaioQ + 0.5;
           })
           .map((c) => c.tokenId);
         if (!alvoIds.includes(id)) alvoIds.unshift(id);
@@ -144,7 +145,7 @@ async function tratarSelecao(selecao: string[] | undefined) {
       combate.alvosIds = alvoIds;
       combate.alvoId = alvoIds[0] ?? null;
       await salvarCombate(combate);
-      menuAbertoPara = (await abrirPopoverAncorado(`${urlBase()}?reacao=${encodeURIComponent(alvoIds[0])}`, alvoIds[0]))
+      menuAbertoPara = (await abrirPopoverAncorado(urlBase({ reacao: alvoIds[0] }), alvoIds[0]))
         ? `reacao:${alvoIds[0]}` : null;
       return;
     }
@@ -177,8 +178,26 @@ async function tratarSelecao(selecao: string[] | undefined) {
     }
   }
   if (menuAbertoPara !== id) {
+    // Diagnóstico (v0.3.2): se em 1s o menu não abriu, avisa o motivo/estado
+    // em notificação discreta para depurar na sala sem abrir o console.
+    if (timerDiagnostico) clearTimeout(timerDiagnostico);
+    const alvoDiag = id;
+    timerDiagnostico = setTimeout(() => {
+      if (menuAbertoPara === alvoDiag) return;
+      void (async () => {
+        const c = await lerCombate();
+        const nome = c.combatentes.find((x) => x.tokenId === alvoDiag)?.nome ?? alvoDiag;
+        const motivo = ultimoErroMenu || "popover não confirmou abertura";
+        log("diagnóstico menu não abriu", { alvoDiag, motivo, agindoId: c.agindoId, menuAbertoPara });
+        await OBR.notification.show(
+          `Degraus: menu de ${nome} não abriu (${motivo}; agindo=${c.agindoId ?? "—"}). Use o botão Menu na aba Iniciativa.`,
+          "WARNING",
+        ).catch(() => undefined);
+      })();
+    }, 1000);
     // Só marca como aberto se abriu de verdade; senão o próximo clique tenta de novo.
-    menuAbertoPara = (await abrirPopoverAncorado(`${urlBase()}?menu=${encodeURIComponent(id)}`, id)) ? id : null;
+    menuAbertoPara = (await abrirPopoverAncorado(urlBase({ menu: id }), id)) ? id : null;
+    if (menuAbertoPara === id && timerDiagnostico) { clearTimeout(timerDiagnostico); timerDiagnostico = null; }
   }
 }
 
@@ -187,7 +206,7 @@ OBR.onReady(() => {
     id: "com.degrausdedados/ficha-menu",
     icons: [
       {
-        icon: new URL("icon.svg", document.baseURI).toString(),
+        icon: urlPagina("icon.svg"),
         label: "Ficha Degraus de Dados",
         filter: { min: 1, max: 1, every: [{ key: "layer", value: "CHARACTER" }] },
       },
@@ -197,7 +216,7 @@ OBR.onReady(() => {
       if (!item) return;
       void OBR.popover.open({
         id: "com.degrausdedados/ficha-popover",
-        url: `${urlBase()}?token=${encodeURIComponent(item.id)}&aba=ficha`,
+        url: urlBase({ token: item.id, aba: "ficha" }),
         width: 420,
         height: 640,
         anchorElementId: elementId,

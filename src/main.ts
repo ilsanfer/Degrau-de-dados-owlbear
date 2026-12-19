@@ -9,6 +9,7 @@ import { aplicarFolegoMax, encerrarTurnoEstado, gastarMovimento, opcaoDentroDoAl
 import { CONDICOES_CFG } from "./config";
 import { AcaoPendente, EventoChat } from "./model";
 import { aplicarSangramento, bloqueiosGratuitos, dadoBloqueio, dadoDanoDoTalento, raioAreaQuadrados, resolverAtaque, Defesa } from "./resolucao";
+import { buscaComVersao, urlPagina } from "./versao";
 
 // v0.3 etapa 1 — dados + ficha: criação guiada, equipamentos/talentos estruturados,
 // ficha limpa (só editável), cicatrizes só do mestre. Token/combate completo: etapas 2–3.
@@ -37,7 +38,7 @@ const menuTokenId = params.get("menu");
 const reacaoTokenId = params.get("reacao");
 let abaAtual: "ficha" | "iniciativa" | "chat" | "bastidores" = params.get("aba") === "iniciativa" ? "iniciativa" : "ficha";
 let menuCategoria: string | null = null;
-let grade: GradeInfo = { dpi: 150, temGrade: true };
+let grade: GradeInfo = { dpi: 150, temGrade: true, tipo: "SQUARE" };
 let movendo = false;
 
 const app = document.getElementById("app")!;
@@ -502,7 +503,7 @@ function viewBastidores(): string {
   return `<section class="cartao">
     <h3>Bastidores</h3>
     <p class="nota">O que roda por trás do combate: condições, Dívida Tática, Fôlego e PA/PAr são automáticos e aparecem nos tokens. ${ehGM ? "Como mestre, você pode ligar/desligar condições aqui." : "Somente leitura para jogadores."}</p>
-    ${combate.ativo ? linhas || `<p class="vazio">Nenhum combatente.</p>` : `<p class="vazio">Combate não iniciado. Arcos, bolas e ícones só aparecem em combate.</p>`}
+    ${combate.ativo ? linhas || `<p class="vazio">Nenhum combatente.</p>` : `<p class="vazio">Combate não iniciado. Arcos, letras A/R e ícones só aparecem em combate.</p>`}
   </section>`;
 }
 
@@ -526,7 +527,7 @@ function viewMenuToken(): string {
   const origem = tok.posicao ?? { x: 0, y: 0 };
   const oponentes = posicoesOponentes(c.grupo);
   const armas = f.equipamentos.filter((e) => e.kind === "arma" && e.equipado
-    && opcaoDentroDoAlcance(e.alcance, origem, oponentes, grade.dpi, grade.temGrade));
+    && opcaoDentroDoAlcance(e.alcance, origem, oponentes, grade.dpi, grade.temGrade, grade.tipo));
   const talentosDaAcao = (acaoNome: string) => f.talentos.filter((t) => t.acao === acaoNome);
   const talentosSoltos = f.talentos.filter((t) => !t.acao);
   const cabecalho = `<div class="secao-topo"><h3>${esc(f.nome)}</h3>
@@ -548,7 +549,7 @@ function viewMenuToken(): string {
 
   if (movendo) {
     return `<section class="cartao menu-token">${cabecalho}
-      <p>Mova o token livremente dentro da aura de 6 quadrados.</p>
+      <p>Mova o token livremente dentro da aura de 6 espaços.</p>
       <p class="nota">Encerrar o movimento gasta ${f.par > 0 ? "1 PAr" : "1 PA"}.</p>
       <div class="linha"><button class="primario grande" data-acao="menu-encerrar-movimento">Encerrar movimento</button>
       <button data-acao="menu-cancelar-movimento">Cancelar</button></div></section>`;
@@ -589,7 +590,7 @@ function viewMenuToken(): string {
   const tipo = menuCategoria === "complexas" ? "complexa" : "acao";
   const acoes = ACOES.filter((a) => a.tipo === tipo && a.nome !== "Mover").filter((a) => {
     if (a.nome === "Atacar") return armas.length > 0;
-    if (a.nome === "Manobra de Combate") return opcaoDentroDoAlcance("Adjacente", origem, oponentes, grade.dpi, grade.temGrade);
+    if (a.nome === "Manobra de Combate") return opcaoDentroDoAlcance("Adjacente", origem, oponentes, grade.dpi, grade.temGrade, grade.tipo);
     return true;
   });
   return `<section class="cartao menu-token">${cabecalho}
@@ -653,7 +654,7 @@ async function cancelarPendente(voltarMenu: boolean) {
   const atacanteId = combate.pendente?.atacanteId;
   await salvarCombate((c) => { c.pendente = null; c.alvosIds = []; c.alvoId = null; });
   if (voltarMenu && atacanteId && OBR.isAvailable && reacaoTokenId) {
-    location.search = `?menu=${encodeURIComponent(atacanteId)}`;
+    location.search = buscaComVersao({ menu: atacanteId });
     return;
   }
   render();
@@ -706,13 +707,13 @@ async function resolverPendente(defesa: Defesa, talentoReacaoId?: string, critic
       c.pendente.aguardando = "reacao"; c.pendente.teste = undefined;
       c.alvosIds = restantes; c.alvoId = restantes[0];
     });
-    location.search = `?reacao=${encodeURIComponent(restantes[0])}`;
+    location.search = buscaComVersao({ reacao: restantes[0] });
     return;
   }
   await salvarCombate((c) => { c.pendente = null; c.alvosIds = []; c.alvoId = null; });
   await recarregar();
   const encerrou = await talvezEncerrarPorPa(p.atacanteId);
-  if (!encerrou && OBR.isAvailable) location.search = `?menu=${encodeURIComponent(p.atacanteId)}`;
+  if (!encerrou && OBR.isAvailable) location.search = buscaComVersao({ menu: p.atacanteId });
   else if (!encerrou) render();
 }
 
@@ -1123,8 +1124,7 @@ async function acao(b: HTMLButtonElement) {
       const id = b.dataset.id!;
       await salvarCombate((c) => { c.agindoId = id; });
       if (OBR.isAvailable) {
-        const base = (() => { try { const u = new URL("index.html", document.baseURI); return u.protocol.startsWith("http") ? u.toString() : "https://ilsanfer.github.io/Degrau-de-dados-owlbear/index.html"; } catch { return "https://ilsanfer.github.io/Degrau-de-dados-owlbear/index.html"; } })();
-        const url = `${base}?menu=${encodeURIComponent(id)}`;
+        const url = urlPagina("index.html", { menu: id });
         const tok = tokens.find((x) => x.id === id);
         let abriu = false;
         if (tok?.posicao) {

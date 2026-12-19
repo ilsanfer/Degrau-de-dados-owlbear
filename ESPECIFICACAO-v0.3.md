@@ -219,3 +219,4 @@ Estimativa 5–10% do limite semanal (uso em 24% em 2026-12-19, reset 25/12 09:1
 - PA/PAr: letras "A" à esquerda / "R" à direita, laranja quente, esmaecem ao gastar (pedido do Ilbert, substitui bolinhas).
 - Chat registra fim de turno (sucesso/falha, destino, virada de rodada) também pelo painel; terminologia Ameaças em toda UI/chat.
 - Criação guiada: sincroniza DOM antes de validar, resumo de erros + rola até o primeiro.
+- Grade: "quadrados" = espaços da grade padrão; mesas podem usar hexágonos (Ilbert prefere hex em algumas). Distância/alcance/aura devem respeitar o tipo de grade da cena (quadrada ou hexagonal), sem limitar o sistema a quadrados.

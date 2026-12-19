@@ -91,3 +91,20 @@ dist/                  build estático pronto para hospedar
 1. Testar o manifest local na sala real (ficha num token, rolagem, combate com 2 navegadores).
 2. Escolher hospedagem gratuita (GitHub Pages / Cloudflare Pages / Netlify) e publicar o `dist/`.
 3. Instalar na sala pela URL pública definitiva e aposentar os presets locais do Rumble!.
+
+## Publicar uma versão nova (cache-bust obrigatório)
+
+O Owlbear cacheia `background_url` e `action.popover` do manifest entre
+versões quando a URL não muda (na v0.3.1 a sala rodou o código da v0.3.0 por
+isso). A cada release:
+
+1. Suba `version` em `public/manifest.json` e `package.json`.
+2. Suba a query `?v=NNN` (versão sem pontos) em **todas** as URLs do
+   `public/manifest.json` (`icon`, `background_url`, `action.icon`,
+   `action.popover`) e as constantes `VERSAO`/`VERSAO_QUERY` em
+   `src/versao.ts` — o código deriva as URLs de menu/ficha/ícone preservando
+   essa query.
+3. `npm test && npm run build` — os assets JS/CSS do Vite já saem com hash no
+   nome (`assets/main-<hash>.js`), então não precisam de query.
+4. Copie `dist/` para `docs/`, publique e reinstale na sala com
+   `manifest.json?v=NNN`.

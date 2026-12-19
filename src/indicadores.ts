@@ -7,7 +7,7 @@
 // (MOVE/LINE) aproximando a curva; números de ameaça nunca vão em item de cena.
 import OBR, { buildPath, buildShape, buildText, Command } from "@owlbear-rodeo/sdk";
 import type { Item } from "@owlbear-rodeo/sdk";
-import { COR_ARCO_PM, comExclamacao, corArcoPv, paParMaximos, pontosArco, proporcao, siglaCondicao } from "./combate-logic";
+import { COR_ARCO_PM, TipoGrade, comExclamacao, corArcoPv, paParMaximos, pontosArco, pontosAura, proporcao, siglaCondicao } from "./combate-logic";
 import { EstadoCombate, Ficha, INDICADOR_KEY } from "./model";
 
 interface Desejado {
@@ -56,6 +56,7 @@ export async function sincronizarIndicadores(
   combate: EstadoCombate,
   fichas: Map<string, Ficha>,
   dpi: number,
+  tipoGrade: TipoGrade = "SQUARE",
 ): Promise<void> {
   const desejados: Desejado[] = [];
 
@@ -72,10 +73,11 @@ export async function sincronizarIndicadores(
       const larguraArco = Math.max(4, raio * 0.1);
       const ehAliado = c.grupo === "aliados";
       const add = (papel: string, assinatura: unknown, construir: (b: ReturnType<typeof base>) => Item) => {
+        const sig = JSON.stringify({ ind: 3, ...(assinatura as Record<string, unknown>) });
         desejados.push({
           chave: `${c.tokenId}:${papel}`,
-          assinatura: JSON.stringify(assinatura),
-          construir: () => construir(base(c.tokenId, `${c.tokenId}:${papel}`, JSON.stringify(assinatura))),
+          assinatura: sig,
+          construir: () => construir(base(c.tokenId, `${c.tokenId}:${papel}`, sig)),
         });
       };
       const base = (tokenId: string, chave: string, assinatura: string) => ({
@@ -91,11 +93,12 @@ export async function sincronizarIndicadores(
         },
       });
 
-      // Aura de movimento (6 quadrados) sob o token que está se movendo
+      // Aura de movimento (6 espaços) sob o token que está se movendo:
+      // círculo na grade quadrada, hexágono orientado na hexagonal.
       if (combate.auraMovimentoId === c.tokenId) {
-        add("aura", { dpi }, (b) => b.aplicar(buildShape()
-          .shapeType("CIRCLE").width(dpi * 12).height(dpi * 12)
-          .position({ x: centro.x - dpi * 6, y: centro.y - dpi * 6 })
+        const pts = pontosAura(centro, 6, dpi, tipoGrade);
+        add("aura", { dpi, tipoGrade }, (b) => b.aplicar(buildPath()
+          .commands(pts.map((p, i) => (i === 0 ? [Command.MOVE, p.x, p.y] : [Command.LINE, p.x, p.y]) as never))
           .fillColor("#8b5cf6").fillOpacity(0.07)
           .strokeColor("#8b5cf6").strokeOpacity(0.55).strokeWidth(2).strokeDash([10, 8])
           .zIndex(-10)).build());
@@ -186,15 +189,20 @@ export async function sincronizarIndicadores(
     }
   }
 
+  // Inclui resíduos de versões anteriores (bolinhas etc.): qualquer item com
+  // a metadata de indicador OU com o nome de indicador, mesmo sem chave —
+  // fora de combate desejados é vazio e tudo isso é apagado na sincronização.
   const existentes = await OBR.scene.items.getItems(
-    (i) => !!(i.metadata as Record<string, unknown>)[INDICADOR_KEY],
+    (i) => !!(i.metadata as Record<string, unknown>)[INDICADOR_KEY]
+      || i.name === "Degraus de Dados · indicador",
   ).catch(() => [] as Item[]);
   const porChave = new Map<string, Item>();
+  const apagar: string[] = [];
   for (const item of existentes) {
     const meta = (item.metadata as Record<string, { chave: string; assinatura: string }>)[INDICADOR_KEY];
-    if (meta?.chave) porChave.set(meta.chave, item);
+    if (!meta?.chave || porChave.has(meta.chave)) { apagar.push(item.id); continue; }
+    porChave.set(meta.chave, item);
   }
-  const apagar: string[] = [];
   const criar: Item[] = [];
   const chavesDesejadas = new Set(desejados.map((d) => d.chave));
   for (const [chave, item] of porChave) {
