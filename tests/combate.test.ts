@@ -130,7 +130,19 @@ test("quadrada mantém Chebyshev; aura hex tem 6 lados orientados", () => {
 });
 
 test("cache-bust: comVersao acrescenta ?v= e preserva existente", () => {
-  assert.equal(VERSAO_QUERY, "032");
-  assert.match(comVersao("https://x.test/index.html", { menu: "abc" }), /\?v=032&menu=abc$/);
+  assert.equal(VERSAO_QUERY, "033");
+  assert.match(comVersao("https://x.test/index.html", { menu: "abc" }), /\?v=033&menu=abc$/);
   assert.match(comVersao("https://x.test/index.html?v=031"), /\?v=031$/);
+});
+
+import { motivoSelecaoIgnorada } from "../src/combate-logic.ts";
+test("motivoSelecaoIgnorada explica cada barreira e libera o viável", () => {
+  const c = estado();
+  assert.equal(motivoSelecaoIgnorada(c, "pj1"), null);
+  assert.match(motivoSelecaoIgnorada(c, "lac")!, /iniciativa/);
+  assert.match(motivoSelecaoIgnorada(c, "sumiu")!, /fora dos grupos/);
+  c.combatentes[0].agiu = true;
+  assert.match(motivoSelecaoIgnorada(c, "pj1")!, /já agiu/);
+  c.ativo = false;
+  assert.match(motivoSelecaoIgnorada(c, "pj2")!, /não ativo/);
 });

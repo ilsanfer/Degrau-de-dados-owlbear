@@ -247,3 +247,15 @@ export function textoFimTurno(
   return `${nome} encerra o turno ${falhou ? "com falha" : "sem falha"} — iniciativa com ${rotuloGrupo(iniciativa)}` +
     (rodadaDepois > rodadaAntes ? ` · Rodada ${rodadaDepois} começou` : "");
 }
+
+/** Por que uma seleção em combate não abre o menu (null = deve abrir). */
+export function motivoSelecaoIgnorada(c: EstadoCombate, id: string | null): string | null {
+  if (!c.ativo) return "combate não ativo";
+  if (c.pendente) return `ação pendente aguardando ${c.pendente.aguardando}`;
+  if (!id) return "nenhum token único selecionado";
+  const quem = c.combatentes.find((x) => x.tokenId === id);
+  if (!quem) return "token fora dos grupos da iniciativa (ids podem ter mudado ao reusar a cena — use Agir no botão direito para inserir)";
+  if (quem.agiu) return `${quem.nome} já agiu nesta rodada`;
+  if (quem.grupo !== c.iniciativa) return `iniciativa está com ${rotuloGrupo(c.iniciativa)}`;
+  return null;
+}

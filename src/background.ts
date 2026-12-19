@@ -1,5 +1,5 @@
 import OBR from "@owlbear-rodeo/sdk";
-import { distanciaEspacos, viaveis, TipoGrade } from "./combate-logic";
+import { distanciaEspacos, motivoSelecaoIgnorada, rotuloGrupo, TipoGrade } from "./combate-logic";
 import { urlPagina } from "./versao";
 import { sincronizarIndicadores } from "./indicadores";
 import {
@@ -12,8 +12,8 @@ import {
 // menu contextual ao selecionar token em combate e câmera sincronizada.
 
 const MENU_ID = "com.degrausdedados/menu-token";
-// URL da página da extensão preservando o ?v=032 do manifest (cache-bust
-// permanente v0.3.2: sem versão na URL o Owlbear servia o código antigo).
+// URL da página da extensão preservando o ?v=033 do manifest (cache-bust
+// permanente v0.3.3: sem versão na URL o Owlbear servia o código antigo).
 const urlBase = (params?: Record<string, string>) => urlPagina("index.html", params);
 const log = (...args: unknown[]) => console.info("[Degraus]", ...args);
 
@@ -115,6 +115,53 @@ async function abrirPopoverAncorado(url: string, tokenId: string, largura = 310,
   }
 }
 
+
+let ultimoDiagIgnorada = "";
+let quandoDiagIgnorada = 0;
+function diagnosticarIgnorada(motivo: string) {
+  // Observável sem spam: no máximo 1 aviso a cada 8s por motivo.
+  const agora = Date.now();
+  if (motivo === ultimoDiagIgnorada && agora - quandoDiagIgnorada < 8000) return;
+  ultimoDiagIgnorada = motivo; quandoDiagIgnorada = agora;
+  log("seleção ignorada em combate:", motivo);
+  void OBR.notification.show(`Degraus: menu não abriu — ${motivo}.`, "WARNING").catch(() => undefined);
+}
+
+/** Marca o token como agindo, foca a câmera de todos e abre o menu de ações. */
+async function ativarToken(id: string) {
+  const combate = await lerCombate();
+  if (combate.agindoId !== id) {
+    combate.agindoId = id;
+    await salvarCombate(combate);
+    const items = await OBR.scene.items.getItems((i) => i.id === id).catch(() => []);
+    const token = items[0];
+    const dpi = (await OBR.scene.grid.getDpi().catch(() => 150)) || 150;
+    if (token) {
+      const { x, y } = token.position;
+      await OBR.broadcast.sendMessage(CANAL_CAMERA, { x, y, dpi }, { destination: "REMOTE" }).catch(() => undefined);
+      void focarCamera(x, y, dpi);
+    }
+  }
+  if (menuAbertoPara === id) return;
+  if (timerDiagnostico) clearTimeout(timerDiagnostico);
+  const alvoDiag = id;
+  timerDiagnostico = setTimeout(() => {
+    if (menuAbertoPara === alvoDiag) return;
+    void (async () => {
+      const c = await lerCombate();
+      const nome = c.combatentes.find((x) => x.tokenId === alvoDiag)?.nome ?? alvoDiag;
+      const motivo = ultimoErroMenu || "popover não confirmou abertura";
+      log("diagnóstico menu não abriu", { alvoDiag, motivo, agindoId: c.agindoId, menuAbertoPara });
+      await OBR.notification.show(
+        `Degraus: menu de ${nome} não abriu (${motivo}; agindo=${c.agindoId ?? "—"}). Use Agir no botão direito ou o botão Menu na aba Iniciativa.`,
+        "WARNING",
+      ).catch(() => undefined);
+    })();
+  }, 1000);
+  menuAbertoPara = (await abrirPopoverAncorado(urlBase({ menu: id }), id)) ? id : null;
+  if (menuAbertoPara === id && timerDiagnostico) { clearTimeout(timerDiagnostico); timerDiagnostico = null; }
+}
+
 async function tratarSelecao(selecao: string[] | undefined) {
   const combate = await lerCombate();
   const id = selecao && selecao.length === 1 ? selecao[0] : null;
@@ -152,53 +199,19 @@ async function tratarSelecao(selecao: string[] | undefined) {
   }
   // Durante mira/reação/crítico, clicar fora não cancela a ação nem a vez.
   if (combate.ativo && combate.pendente) return;
-  const podeAgir = !!id && viaveis(combate).some((c) => c.tokenId === id);
-
-  if (!combate.ativo || !id || !podeAgir) {
-    // Clicar fora / selecionar outro: fecha o menu e devolve as exclamações.
+  const motivo = motivoSelecaoIgnorada(combate, id);
+  if (motivo) {
     if (menuAbertoPara) { menuAbertoPara = null; await OBR.popover.close(MENU_ID).catch(() => undefined); }
-    if (combate.ativo && combate.agindoId) {
+    if (combate.ativo && combate.agindoId && id !== combate.agindoId) {
       combate.agindoId = null;
       combate.auraMovimentoId = null;
       await salvarCombate(combate);
     }
+    // Só diagnostica seleção de token em combate (clicar fora é fluxo normal).
+    if (combate.ativo && id) diagnosticarIgnorada(motivo);
     return;
   }
-
-  if (combate.agindoId !== id) {
-    combate.agindoId = id;
-    await salvarCombate(combate);
-    const items = await OBR.scene.items.getItems((i) => i.id === id).catch(() => []);
-    const token = items[0];
-    const dpi = (await OBR.scene.grid.getDpi().catch(() => 150)) || 150;
-    if (token) {
-      const { x, y } = token.position;
-      await OBR.broadcast.sendMessage(CANAL_CAMERA, { x, y, dpi }, { destination: "REMOTE" }).catch(() => undefined);
-      void focarCamera(x, y, dpi);
-    }
-  }
-  if (menuAbertoPara !== id) {
-    // Diagnóstico (v0.3.2): se em 1s o menu não abriu, avisa o motivo/estado
-    // em notificação discreta para depurar na sala sem abrir o console.
-    if (timerDiagnostico) clearTimeout(timerDiagnostico);
-    const alvoDiag = id;
-    timerDiagnostico = setTimeout(() => {
-      if (menuAbertoPara === alvoDiag) return;
-      void (async () => {
-        const c = await lerCombate();
-        const nome = c.combatentes.find((x) => x.tokenId === alvoDiag)?.nome ?? alvoDiag;
-        const motivo = ultimoErroMenu || "popover não confirmou abertura";
-        log("diagnóstico menu não abriu", { alvoDiag, motivo, agindoId: c.agindoId, menuAbertoPara });
-        await OBR.notification.show(
-          `Degraus: menu de ${nome} não abriu (${motivo}; agindo=${c.agindoId ?? "—"}). Use o botão Menu na aba Iniciativa.`,
-          "WARNING",
-        ).catch(() => undefined);
-      })();
-    }, 1000);
-    // Só marca como aberto se abriu de verdade; senão o próximo clique tenta de novo.
-    menuAbertoPara = (await abrirPopoverAncorado(urlBase({ menu: id }), id)) ? id : null;
-    if (menuAbertoPara === id && timerDiagnostico) { clearTimeout(timerDiagnostico); timerDiagnostico = null; }
-  }
+  await ativarToken(id!);
 }
 
 OBR.onReady(() => {
@@ -224,6 +237,58 @@ OBR.onReady(() => {
     },
   });
 
+  // Plano B (Ilbert): "Agir" no botão direito — insere na iniciativa se
+  // preciso e abre o menu, sem depender do evento de seleção.
+  void OBR.contextMenu.create({
+    id: "com.degrausdedados/agir-menu",
+    icons: [
+      {
+        icon: urlPagina("icon.svg"),
+        label: "Agir — Degraus de Dados",
+        filter: { min: 1, max: 1, every: [{ key: "layer", value: "CHARACTER" }] },
+      },
+    ],
+    onClick(context) {
+      const item = context.items[0];
+      if (!item) return;
+      void (async () => {
+        const ficha = normalizarFicha(item.metadata[FICHA_KEY], item.name);
+        const combate = await lerCombate();
+        if (!combate.ativo) {
+          // Fora de combate: abre a ficha (talentos clicáveis ficam lá).
+          await OBR.popover.open({
+            id: "com.degrausdedados/ficha-popover",
+            url: urlBase({ token: item.id, aba: "ficha" }),
+            width: 420, height: 640,
+          }).catch(() => undefined);
+          return;
+        }
+        let quem = combate.combatentes.find((c) => c.tokenId === item.id);
+        if (!quem) {
+          if (!ficha) {
+            await OBR.notification.show(
+              `Degraus: ${item.name} não tem ficha — crie a ficha antes de inserir na iniciativa.`,
+              "WARNING").catch(() => undefined);
+            return;
+          }
+          quem = {
+            tokenId: item.id, nome: ficha.nome || item.name,
+            grupo: ficha.tipo === "ameaca" ? "inimigos" : "aliados",
+            agiu: false, chefe: ficha.categoria === "chefe",
+          };
+          combate.combatentes.push(quem);
+          await salvarCombate(combate);
+          await OBR.notification.show(
+            `Degraus: ${quem.nome} inserido na iniciativa (${rotuloGrupo(quem.grupo)}).`,
+            "INFO").catch(() => undefined);
+        }
+        const motivo = motivoSelecaoIgnorada(await lerCombate(), item.id);
+        if (motivo) { diagnosticarIgnorada(motivo); return; }
+        await ativarToken(item.id);
+      })().catch((e) => console.warn("[Degraus] erro no Agir", e));
+    },
+  });
+
   OBR.broadcast.onMessage(CANAL_ROLAGENS, (e) => {
     const m = e.data as { texto: string; autor?: string };
     if (m && typeof m.texto === "string") {
@@ -246,8 +311,31 @@ OBR.onReady(() => {
       .then(() => tratarSelecao(selecao))
       .catch((e) => console.warn("[Degraus] erro ao tratar seleção", e));
   };
-  OBR.player.onChange((player) => { log("seleção mudou", player.selection); enfileirarSelecao(player.selection); });
-  void OBR.player.getSelection().then((sel) => { if (sel?.length) enfileirarSelecao(sel); }).catch(() => undefined);
+  let ultimaSelecao = "";
+  const receberSelecao = (sel: string[] | undefined, origem: string) => {
+    const chave = (sel ?? []).join(",");
+    if (chave === ultimaSelecao) return;
+    ultimaSelecao = chave;
+    log("seleção mudou", origem, sel);
+    enfileirarSelecao(sel);
+  };
+  OBR.player.onChange((player) => receberSelecao(player.selection, "player"));
+  // party.onChange também traz a seleção do próprio jogador em alguns clientes.
+  OBR.party.onChange((players) => {
+    const eu = players.find((p) => p.id === OBR.player.id);
+    if (eu) receberSelecao(eu.selection, "party");
+  });
+  void OBR.player.getSelection().then((sel) => receberSelecao(sel, "inicial")).catch(() => undefined);
+  // Rede de segurança: se nenhum onChange disparar a seleção (sintoma dos
+  // testes), o polling leve em combate percebe a troca em até ~0,7s.
+  setInterval(() => {
+    void (async () => {
+      const combate = await lerCombate();
+      if (!combate.ativo) return;
+      const sel = await OBR.player.getSelection().catch(() => undefined);
+      receberSelecao(sel, "polling");
+    })();
+  }, 700);
   OBR.scene.items.onChange(() => agendarSincronizacao());
   OBR.room.onMetadataChange(() => agendarSincronizacao());
   OBR.scene.onReadyChange(() => agendarSincronizacao());

@@ -220,3 +220,5 @@ Estimativa 5–10% do limite semanal (uso em 24% em 2026-12-19, reset 25/12 09:1
 - Chat registra fim de turno (sucesso/falha, destino, virada de rodada) também pelo painel; terminologia Ameaças em toda UI/chat.
 - Criação guiada: sincroniza DOM antes de validar, resumo de erros + rola até o primeiro.
 - Grade: "quadrados" = espaços da grade padrão; mesas podem usar hexágonos (Ilbert prefere hex em algumas). Distância/alcance/aura devem respeitar o tipo de grade da cena (quadrada ou hexagonal), sem limitar o sistema a quadrados.
+- Processo de versão (Ilbert 2026-12-19): a cada nova versão, apagar a sala de teste, criar nova e reinserir o plugin atualizado, para não carregar bugs/cache de versão anterior. Recriar cenas/tokens de teste na sala nova.
+- v0.3.3: clique no token robusto (player+party onChange, polling 700ms em combate, diagnóstico de seleção ignorada com motivo) + plano B "Agir — Degraus de Dados" no botão direito (insere na iniciativa pelo tipo da ficha e abre o menu; fora de combate abre a ficha).
