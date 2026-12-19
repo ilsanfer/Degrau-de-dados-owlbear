@@ -57,18 +57,28 @@ export interface ResultadoTeste {
   grau: Grau;
 }
 
+/** Teste a partir de dados já rolados (Dice+ 3D ou calculados). */
+export function resultadoTesteComDados(
+  degrau: number,
+  valorAtributo: number,
+  cd: number,
+  dados: number[],
+): ResultadoTeste {
+  const d = clampDegrau(degrau);
+  const { rotulo } = dadosDoDegrau(d);
+  const mod = modificador(valorAtributo);
+  const total = dados.reduce((a, b) => a + b, 0) + mod;
+  return { degrau: d, rotuloDados: rotulo, dados: [...dados], modificador: mod, total, cd, grau: grauDoTeste(total, cd) };
+}
+
 export function rolarTeste(
   degrau: number,
   valorAtributo: number,
   cd: number,
   rng: Rng = Math.random,
 ): ResultadoTeste {
-  const d = clampDegrau(degrau);
-  const { dados: faces, rotulo } = dadosDoDegrau(d);
-  const dados = faces.map((f) => rolarDado(f, rng));
-  const mod = modificador(valorAtributo);
-  const total = dados.reduce((a, b) => a + b, 0) + mod;
-  return { degrau: d, rotuloDados: rotulo, dados, modificador: mod, total, cd, grau: grauDoTeste(total, cd) };
+  const { dados: faces } = dadosDoDegrau(degrau);
+  return resultadoTesteComDados(degrau, valorAtributo, cd, faces.map((f) => rolarDado(f, rng)));
 }
 
 /** Piso de Dano (alvo único): resultado abaixo da metade do dado vira a metade exata. */
@@ -85,10 +95,14 @@ export interface ResultadoDano {
   area: boolean;
 }
 
-export function rolarDano(faces: number, area: boolean, rng: Rng = Math.random): ResultadoDano {
-  const bruto = rolarDado(faces, rng);
+/** Dano a partir de um dado já rolado (Dice+ 3D ou calculado). */
+export function resultadoDanoComBruto(faces: number, area: boolean, bruto: number): ResultadoDano {
   const final = area ? bruto : aplicarPisoDeDano(bruto, faces);
   return { faces, bruto, final, pisoAplicado: final !== bruto, area };
+}
+
+export function rolarDano(faces: number, area: boolean, rng: Rng = Math.random): ResultadoDano {
+  return resultadoDanoComBruto(faces, area, rolarDado(faces, rng));
 }
 
 /** Dado de Riqueza: rolar 1 deteriora d8→d6→d4; 1 no d4 esgota/reduz nível. */

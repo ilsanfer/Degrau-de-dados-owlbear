@@ -82,8 +82,12 @@ export interface EntradaResolucao {
   atacante: Ficha; alvo: Ficha; atributo: Atributo; degrauBase: number;
   defesa: Defesa; talentoReacao?: Talento; dadoDano?: number; area?: boolean;
   criticoEscolha?: "impacto" | "abertura"; rotuloAcao: string; rng?: Rng;
-  /** Teste já rolado (fluxo com pausa para escolha do crítico). */
+  /** Teste já rolado (pausa do crítico ou dados 3D do Dice+). */
   testePronto?: ResultadoTeste;
+  /** Dano já rolado (Dice+); ausente = rola aqui pelo rng. */
+  danoBrutoPronto?: number;
+  /** Bloqueio já rolado (Dice+); ausente = rola aqui pelo rng. */
+  bloqueioBrutoPronto?: number;
 }
 export interface SaidaResolucao {
   atacante: Ficha; alvo: Ficha; teste: ResultadoTeste | null; grau: Grau | null;
@@ -122,10 +126,10 @@ export function resolverAtaque(e: EntradaResolucao): SaidaResolucao {
   // Bloqueio: acerto automático, sem teste (não gera crítico nem falha).
   if (e.defesa === "bloqueio") {
     const faces = e.dadoDano ?? 6;
-    const bruto = rolarDado(faces, rng);
+    const bruto = e.danoBrutoPronto ?? rolarDado(faces, rng);
     const comPiso = e.area ? bruto : aplicarPisoDeDano(bruto, faces);
     const bloqFaces = dadoBloqueio(alvo);
-    const bloqueio = bloqFaces ? rolarDado(bloqFaces, rng) : 0;
+    const bloqueio = bloqFaces ? (e.bloqueioBrutoPronto ?? rolarDado(bloqFaces, rng)) : 0;
     const danoFinal = Math.max(1, comPiso - bloqueio);
     eventos.push(`${atacante.nome} · ${e.rotuloAcao} contra ${alvo.nome}: bloqueio (${custoReacao.rotulo}) — dano d${faces} ${bruto}${comPiso !== bruto ? ` → ${comPiso} (Piso)` : ""} − bloqueio ${bloqueio} = ${danoFinal}`);
     aplicarDano(alvo, danoFinal, eventos);
@@ -160,7 +164,7 @@ export function resolverAtaque(e: EntradaResolucao): SaidaResolucao {
       danoBruto = faces; danoFinal = faces;
       eventos.push(`Impacto: dano maximizado d${faces} = ${faces}`);
     } else {
-      danoBruto = rolarDado(faces, rng);
+      danoBruto = e.danoBrutoPronto ?? rolarDado(faces, rng);
       danoFinal = e.area ? danoBruto : aplicarPisoDeDano(danoBruto, faces);
       if (e.area && falhou) {
         danoFinal = Math.floor(danoFinal / 2);

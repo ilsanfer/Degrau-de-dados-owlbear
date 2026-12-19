@@ -42,8 +42,18 @@ combate e o chat nos metadados da sala.
 - **Chat da mesa** — histórico compartilhado e persistente da sala (rolagens,
   dano, talentos, PV/PM gastos, fim de turno); ameaça aparece só pelo dano
   sofrido, sem PV total.
+- **Dados 3D (suporte comandado)** — com o **Dice+** ativado na sala, toda
+  rolagem do sistema (teste, ataque, reação, dano, bloqueio, talento,
+  riqueza) é pedida ao Dice+ por broadcast com o popup dele suprimido:
+  os dados rolam em 3D para todos e o resultado estruturado alimenta a
+  resolução, com um cartão discreto nosso no canto inferior da tela
+  (total, dados e grau). Sem Dice+, com erro ou timeout, a rolagem é
+  calculada como sempre e o cartão aparece do mesmo jeito — o jogo nunca
+  trava por falta do suporte, e nenhum estado fica guardado nele. O mestre
+  liga/desliga nos **Bastidores** (padrão: ligado); jogadores não abrem
+  nem instalam nada além do que o mestre ativa na sala.
 - **Bastidores** — condições, Dívida, Fôlego e PA/PAr por combatente; o mestre
-  liga/desliga condições ali.
+  liga/desliga condições e os dados 3D ali.
 
 Fora de combate não há menu de token: clicar abre a ficha e os talentos rolam
 de lá. **Modo demo:** fora do Owlbear, o painel roda com dados locais
@@ -74,6 +84,8 @@ src/resolucao.ts       resolução automática de ataque/reação — testado
 src/estado-core.ts     operações nomeadas de estado (sem Owlbear) — testado
 src/estado.ts          adaptadores: Owlbear e demo local
 src/menu-token.ts      abertura única do popover do menu do token
+src/dados-3d.ts        cliente Dice+ (ready-check, correlação, fallback) — testado
+src/resultado-popover.ts cartão de resultado no canto inferior da tela
 src/indicadores.ts     desenho local sobre os tokens (scene.local)
 src/main.ts            painel (ficha, iniciativa, chat, bastidores, menu, reação)
 src/background.ts      ferramenta de combate, botão direito, sincronização
@@ -101,7 +113,7 @@ A extensão é hospedada no GitHub Pages do repositório
 
 1. No Owlbear, abra seu perfil → **Extensions** → **+** (Add Custom Extension).
 2. Cole a URL do manifest versionada:
-   `https://ilsanfer.github.io/Degrau-de-dados-owlbear/manifest.json?v=040`
+   `https://ilsanfer.github.io/Degrau-de-dados-owlbear/manifest.json?v=050`
 3. Entre na sala, abra **Extras → Extensions** e ative **Degraus de Dados**.
 4. O ícone aparece para você e para os jogadores da sala (jogadores não
    precisam instalar nada).
@@ -113,7 +125,7 @@ versões quando a URL não muda, então toda URL carrega `?v=NNN` (versão sem
 pontos). O bump é um comando só:
 
 ```bash
-npm run bump -- 0.4.2   # package.json + manifest (version e ?v=) + src/versao.ts
+npm run bump -- 0.5.0   # package.json + manifest (version e ?v=) + src/versao.ts
 npm test && npm run build
 ```
 

@@ -1,7 +1,8 @@
 import OBR from "@owlbear-rodeo/sdk";
 import "./style.css";
-import { ROTULO_GRAU, dadosDoDegrau, deteriorarRiqueza, modificador, rolarDado, rolarDano, rolarTeste } from "./logic";
-import { ATRIBUTOS, Atributo, Combatente, Equipamento, EstadoCombate, Ficha, Grupo, Talento, combatePadrao, equipamentoDoKit, fichaInvocado, marcasSangrando, novoId, talentoVazio } from "./model";
+import { ROTULO_GRAU, dadosDoDegrau, deteriorarRiqueza, modificador, resultadoDanoComBruto, resultadoTesteComDados } from "./logic";
+import type { ResultadoTeste } from "./logic";
+import { ATRIBUTOS, Atributo, Combatente, ConfigMesa, Equipamento, EstadoCombate, Ficha, Grupo, ResumoRolagem, Talento, combatePadrao, configPadrao, equipamentoDoKit, fichaInvocado, marcasSangrando, novoId, talentoVazio } from "./model";
 import { ACOES, ANCESTRALIDADES, CATEGORIAS, CategoriaAmeaca, KITS, MODULOS_ARMA, MODULOS_ARMADURA, MODULOS_ESCUDO, ORIGENS, PROFISSOES, REGRAS, pvPmMaximos } from "./config";
 import { RascunhoCriacao, construirFicha, rascunhoPadrao, validarCriacao } from "./criacao";
 import { Estado, GradeInfo, TokenInfo, carregarInicial, criarEstado, descreverErro } from "./estado";
@@ -11,7 +12,10 @@ import type { PosicaoToken } from "./combate-logic";
 import { armaDoBotaoGenerico, cobrarCustoPendente, diagnosticarAtaque, escolherAlvoPendente, formatarEspacos, pendenteDeAtaque } from "./ataque-logic";
 import { CONDICOES_CFG } from "./config";
 import { AcaoPendente, EventoChat } from "./model";
-import { aplicarSangramento, bloqueiosGratuitos, dadoBloqueio, dadoDanoDoTalento, raioAreaQuadrados, resolverAtaque, Defesa } from "./resolucao";
+import { aplicarSangramento, bloqueiosGratuitos, cdDaDefesa, dadoBloqueio, dadoDanoDoTalento, degrauCondicoes, raioAreaQuadrados, resolverAtaque, Defesa } from "./resolucao";
+import { RoladorDados3D } from "./dados-3d";
+import type { ResultadoDados } from "./dados-3d";
+import { mostrarResultadoCanto } from "./resultado-popover";
 import { aguardarReacaoPronta, diagnosticarReacao } from "./reacao-logic";
 
 // Painel: ficha (criação guiada = a própria ficha), iniciativa, chat da mesa
@@ -49,6 +53,38 @@ let abaAtual: "ficha" | "iniciativa" | "chat" | "bastidores" = params.get("aba")
 let menuCategoria: string | null = null;
 let grade: GradeInfo = { dpi: 150, temGrade: true, tipo: "SQUARE" };
 let movendo = false;
+let config: ConfigMesa = configPadrao();
+/** Dice+ detectado nesta página: null = ainda não verificado. */
+let dicePresente: boolean | null = null;
+/**
+ * true enquanto resolverPendente roda: o eco dos metadados (pendente
+ * limpa) não pode renderizar "Nenhuma reação pendente." no meio da
+ * resolução — era o resíduo que sobrava após o Bloquear (v0.4.3).
+ */
+let resolvendoReacao = false;
+
+// Caminho único de rolagem: Dice+ 3D comandado por broadcast
+// (showResults:false, sem abrir a interface dele) com fallback para a
+// rolagem calculada. Fora do Owlbear ou com a config desligada, calculada.
+const rolador = new RoladorDados3D(
+  {
+    enviar: (canal, dados, destino) => OBR.broadcast.sendMessage(canal, dados, { destination: destino }),
+    ouvir: (canal, cb) => OBR.broadcast.onMessage(canal, (e) => cb(e.data)),
+  },
+  {
+    habilitado: () => OBR.isAvailable && config.dados3d,
+    jogador: async () => ({
+      id: OBR.player.id,
+      nome: await OBR.player.getName().catch(() => ""),
+    }),
+  },
+);
+
+async function rolarDados(faces: number[], modificadorDados = 0, personagem?: string): Promise<ResultadoDados> {
+  const r = await rolador.rolarComFallback({ faces, modificador: modificadorDados, personagem });
+  if (r.via === "dice-plus") dicePresente = true;
+  return r;
+}
 
 const app = document.getElementById("app")!;
 const ICO_DADO = `<svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="4"/><circle cx="8.5" cy="8.5" r="1.4" fill="currentColor" stroke="none"/><circle cx="15.5" cy="8.5" r="1.4" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.4" fill="currentColor" stroke="none"/><circle cx="8.5" cy="15.5" r="1.4" fill="currentColor" stroke="none"/><circle cx="15.5" cy="15.5" r="1.4" fill="currentColor" stroke="none"/></svg>`;
@@ -65,6 +101,7 @@ function mostrarTela(tela: { menu: string } | { reacao: string }) {
   menuTokenId = "menu" in tela ? tela.menu : null;
   reacaoTokenId = "reacao" in tela ? tela.reacao : null;
   carregandoReacao = false;
+  resolvendoReacao = false;
   menuCategoria = null;
   // URL acompanha sem navegar: recarregar manualmente cai na mesma tela.
   try {
@@ -120,10 +157,27 @@ async function salvarFichaAtual(mut: (f: Ficha) => void) {
   t.ficha = await estado.atualizarFicha(t.id, "salvar a ficha", mut);
   render();
 }
-async function anunciar(texto: string, tipo = "rolagem") {
-  await estado.registrarEvento(texto, tipo);
+async function anunciar(texto: string, tipo = "rolagem", resultado?: ResumoRolagem) {
+  await estado.registrarEvento(texto, tipo, resultado);
   chat = await estado.getChat();
   render();
+  // Cartão no canto para quem rolou; os outros clientes recebem o mesmo
+  // resumo pelo broadcast do evento (página de fundo). Sem notificação
+  // duplicada: registrarEvento suprime a dela quando há resultado.
+  if (resultado) void mostrarResultadoCanto(resultado);
+}
+
+/** Resumo do cartão a partir de um teste resolvido. */
+function resumoDeTeste(
+  titulo: string, teste: ResultadoTeste, via: ResultadoDados["via"], extra = "",
+): ResumoRolagem {
+  return {
+    titulo,
+    total: teste.total,
+    detalhe: `${teste.rotuloDados} [${teste.dados.join(", ")}] ${fmtMod(teste.modificador)} vs CD ${teste.cd} — ${ROTULO_GRAU[teste.grau]}${extra}`,
+    grau: teste.grau,
+    via,
+  };
 }
 function rotuloCustoTalento(t: Talento): string {
   const partes: string[] = [];
@@ -137,8 +191,25 @@ function opcoes(lista: string[], atual: string, vazio = "— escolher —"): str
 }
 function erro(campo: string): string { return errosCriacao[campo] ? `<p class="erro">${esc(errosCriacao[campo])}</p>` : ""; }
 
+const ehTelaResultado = params.get("resultado") === "1";
+
+function viewResultado(): string {
+  const titulo = params.get("titulo") ?? "Rolagem";
+  const total = params.get("total") ?? "—";
+  const detalhe = params.get("detalhe") ?? "";
+  const grau = params.get("grau") ?? "neutro";
+  const via = params.get("via");
+  return `<section class="cartao resultado-canto grau-${esc(grau)}">
+    <div class="resultado-canto-topo"><span class="resultado-canto-titulo">${esc(titulo)}</span>
+      <span class="resultado-canto-total">${esc(total)}</span></div>
+    ${detalhe ? `<p class="resultado-canto-detalhe">${esc(detalhe)}</p>` : ""}
+    ${via === "dice-plus" ? `<p class="nota">dados 3D · Dice+</p>` : ""}
+  </section>`;
+}
+
 function render() {
   const t = selecionado();
+  if (ehTelaResultado) { app.innerHTML = viewResultado(); return; }
   if (reacaoTokenId) { app.innerHTML = viewReacao(); bind(); return; }
   if (menuTokenId) { app.innerHTML = viewMenuToken(); bind(); return; }
   app.innerHTML = `
@@ -489,6 +560,11 @@ function talentosReacao(f: Ficha): Talento[] {
 }
 
 function viewReacao(): string {
+  // Resolvendo: o eco dos metadados não pode mostrar "nenhuma reação"
+  // no meio da resolução (resíduo v0.4.3 após o Bloquear).
+  if (resolvendoReacao) {
+    return `<section class="cartao menu-token"><p class="vazio">◎ Resolvendo…</p></section>`;
+  }
   const diag = diagnosticarReacao(combate, reacaoTokenId, tokens);
   const p = diag.pendente;
   const alvoTok = tokens.find((x) => x.id === reacaoTokenId);
@@ -570,8 +646,18 @@ function viewBastidores(): string {
         `<button class="mini-texto ${f.condicoes.includes(cfg.nome) ? "primario" : ""}" data-acao="toggle-condicao" data-id="${esc(c.tokenId)}" data-condicao="${esc(cfg.nome)}" title="${esc(cfg.efeito)}">${esc(cfg.nome)}</button>`).join("")}</div>` : ""}
     </div>`;
   }).join("");
+  const statusDice = !OBR.isAvailable
+    ? "fora do Owlbear (demo): rolagem calculada"
+    : dicePresente === null ? "verificando se o Dice+ está na sala…"
+    : dicePresente ? "Dice+ detectado na sala: os dados rolam em 3D para todos"
+    : "Dice+ não detectado: rolagem calculada (ative o Dice+ na sala para dados 3D)";
   return `<section class="cartao">
     <h3>Bastidores</h3>
+    <div class="linha">
+      <label class="check"><input type="checkbox" data-config-dados3d ${config.dados3d ? "checked" : ""} ${ehGM ? "" : "disabled"}>
+        Dados 3D via Dice+ (suporte comandado, sem abrir o plugin dele)</label>
+    </div>
+    <p class="nota">${esc(statusDice)}. ${config.dados3d ? "" : "Desligado pelo mestre: toda rolagem é calculada. "}Sem Dice+ ou com erro, o sistema rola calculado e o resultado aparece no canto da tela do mesmo jeito.${ehGM ? "" : " Só o mestre altera."}</p>
     <p class="nota">O que roda por trás do combate: condições, Dívida Tática, Fôlego e PA/PAr são automáticos e aparecem nos tokens. ${ehGM ? "Como mestre, você pode ligar/desligar condições aqui." : "Somente leitura para jogadores."}</p>
     ${combate.ativo ? linhas || `<p class="vazio">Nenhum combatente.</p>` : `<p class="vazio">Combate não iniciado. Arcos, letras A/R e ícones só aparecem em combate.</p>`}
   </section>`;
@@ -741,7 +827,7 @@ async function encerrarTurnoCompleto(tokenId: string) {
   });
   movendo = false; menuCategoria = null;
   await anunciar(`${nomeQuem} encerra o turno ${falhouNoTurno ? "com falha" : "sem falha"} (Fôlego de Combate) — iniciativa com ${rotuloGrupo(combate.iniciativa)}${combate.rodada > rodadaAntes ? ` · Rodada ${combate.rodada} começou` : ""}`, "sistema");
-  if (menuTokenId === tokenId && OBR.isAvailable) {
+  if ((menuTokenId === tokenId || reacaoTokenId) && OBR.isAvailable) {
     await OBR.player.deselect().catch(() => undefined);
     await fecharMenuToken();
   }
@@ -788,22 +874,37 @@ async function atacarComArma(arma: Equipamento) {
 
 async function cancelarPendente(voltarMenu: boolean) {
   const atacanteId = combate.pendente?.atacanteId;
-  combate = await estado.limparPendente("cancelar a ação pendente");
+  resolvendoReacao = true;
   render();
+  combate = await estado.limparPendente("cancelar a ação pendente");
   if (voltarMenu && atacanteId && reacaoTokenId) {
     mostrarTela({ menu: atacanteId });
     return;
   }
+  resolvendoReacao = false;
   render();
 }
 
 /** Resolve a ação pendente contra o alvo atual (defesa escolhida ou crítico). */
 async function resolverPendente(defesa: Defesa, talentoReacaoId?: string, criticoEscolha?: "impacto" | "abertura") {
+  if (resolvendoReacao) return; // clique duplo não resolve duas vezes
+  resolvendoReacao = true;
+  render();
+  try {
+    await resolverPendenteInterno(defesa, talentoReacaoId, criticoEscolha);
+  } catch (e) {
+    resolvendoReacao = false;
+    throw e;
+  }
+}
+
+async function resolverPendenteInterno(defesa: Defesa, talentoReacaoId?: string, criticoEscolha?: "impacto" | "abertura") {
   // Resolve sobre o estado fresco, nunca sobre a cópia local da tela.
   combate = await estado.getCombate();
   const p = combate.pendente;
   // Só resolve depois da mira: pendente aguardando alvo não rola nem cobra.
   if (!p || !reacaoTokenId || p.aguardando === "mira" || !p.alvoIds.includes(reacaoTokenId)) {
+    resolvendoReacao = false;
     aviso = diagnosticarReacao(combate, reacaoTokenId, tokens).motivo ?? "Nenhuma reação pendente.";
     render();
     return;
@@ -813,18 +914,74 @@ async function resolverPendente(defesa: Defesa, talentoReacaoId?: string, critic
   const alvoTok = tokens.find((x) => x.id === reacaoTokenId);
   if (!atacanteTok?.ficha || !alvoTok?.ficha) { await cancelarPendente(false); return; }
   const atacante = structuredClone(atacanteTok.ficha);
+  const alvo = alvoTok.ficha;
   // Custos do atacante cobrados uma única vez, só na resolução
   // (área resolve vários alvos sem cobrar de novo).
   cobrarCustoPendente(atacante, p);
-  const talentoReacao = talentoReacaoId ? alvoTok.ficha.talentos.find((x) => x.id === talentoReacaoId) : undefined;
+  const talentoReacao = talentoReacaoId ? alvo.talentos.find((x) => x.id === talentoReacaoId) : undefined;
+  const area = p.areaRaioQ > 0;
+
+  // Dados pelo caminho único (Dice+ 3D com fallback calculado), rolados
+  // antes da resolução pura: teste, depois dano se acertar; no Bloquear,
+  // dano e bloqueio vão juntos num pedido só.
+  let testePronto: ResultadoTeste | undefined =
+    p.teste ? { ...p.teste, grau: p.teste.grau as ResultadoTeste["grau"] } : undefined;
+  let danoBrutoPronto: number | undefined;
+  let bloqueioBrutoPronto: number | undefined;
+  let viaDados: ResultadoDados["via"] = "calculada";
+  if (defesa === "bloqueio") {
+    const facesDano = p.dadoDano ?? 6;
+    const facesBloqueio = dadoBloqueio(alvo);
+    const faces = facesBloqueio ? [facesDano, facesBloqueio] : [facesDano];
+    const r = await rolarDados(faces, 0, atacante.nome);
+    viaDados = r.via;
+    danoBrutoPronto = r.dados[0];
+    if (facesBloqueio) bloqueioBrutoPronto = r.dados[1];
+  } else {
+    if (!testePronto) {
+      const degrauFinal = p.degrauBase + degrauCondicoes(atacante, alvo).delta;
+      const { dados: faces } = dadosDoDegrau(degrauFinal);
+      const mod = modificador(atacante.atributos[p.atributo]);
+      const r = await rolarDados(faces, mod, atacante.nome);
+      viaDados = r.via;
+      testePronto = resultadoTesteComDados(
+        degrauFinal, atacante.atributos[p.atributo],
+        cdDaDefesa(alvo, defesa, talentoReacao), r.dados,
+      );
+    }
+    const falhouTeste = testePronto.grau === "falha" || testePronto.grau === "falha-critica";
+    const pausaCritico = testePronto.grau === "critico" && !!p.dadoDano && !criticoEscolha;
+    const impacto = testePronto.grau === "critico" && criticoEscolha === "impacto";
+    if (p.dadoDano && !pausaCritico && !impacto && (!falhouTeste || area)) {
+      const r = await rolarDados([p.dadoDano], 0, atacante.nome);
+      viaDados = r.via === "dice-plus" ? "dice-plus" : viaDados;
+      danoBrutoPronto = r.dados[0];
+    }
+  }
+
   const saida = resolverAtaque({
-    atacante, alvo: alvoTok.ficha, atributo: p.atributo, degrauBase: p.degrauBase,
-    defesa, talentoReacao, dadoDano: p.dadoDano, area: p.areaRaioQ > 0,
+    atacante, alvo, atributo: p.atributo, degrauBase: p.degrauBase,
+    defesa, talentoReacao, dadoDano: p.dadoDano, area,
     criticoEscolha, rotuloAcao: p.rotulo,
-    testePronto: p.teste ? { ...p.teste, grau: p.teste.grau as never } : undefined,
+    testePronto, danoBrutoPronto, bloqueioBrutoPronto,
   });
   await estado.atualizarFicha(p.atacanteId, "aplicar o resultado da ação", (f) => Object.assign(f, saida.atacante));
   await estado.atualizarFicha(reacaoTokenId, "aplicar o resultado da ação", (f) => Object.assign(f, saida.alvo));
+
+  const tituloResumo = `${atacante.nome} · ${p.rotulo} → ${alvo.nome}`;
+  const resumo: ResumoRolagem = saida.teste
+    ? resumoDeTeste(
+        tituloResumo, saida.teste, viaDados,
+        saida.danoFinal > 0 ? ` · dano ${saida.danoFinal}` : "",
+      )
+    : {
+        titulo: tituloResumo,
+        total: saida.danoFinal,
+        detalhe: `Bloquear · dano ${saida.danoBruto} − bloqueio ${saida.bloqueio ?? 0} = ${saida.danoFinal}`,
+        grau: "dano",
+        via: viaDados,
+      };
+
   if (saida.precisaEscolhaCritico && saida.teste) {
     await salvarCombate("aguardar a escolha do crítico", (c) => {
       if (!c.pendente) return;
@@ -832,10 +989,11 @@ async function resolverPendente(defesa: Defesa, talentoReacaoId?: string, critic
       c.pendente.defesa = defesa; c.pendente.talentoReacaoId = talentoReacaoId;
       c.pendente.teste = { ...saida.teste!, grau: saida.teste!.grau };
     });
-    await anunciar(saida.eventos.join(" · "), "rolagem");
+    resolvendoReacao = false;
+    await anunciar(saida.eventos.join(" · "), "rolagem", resumo);
     await recarregar(); return;
   }
-  await anunciar(saida.eventos.join(" · "), saida.danoFinal > 0 ? "dano" : "rolagem");
+  await anunciar(saida.eventos.join(" · "), saida.danoFinal > 0 ? "dano" : "rolagem", resumo);
   await marcarResultadoTeste(p.atacanteId, p.tipo === "ataque" ? "Atacar" : p.rotulo, saida.falhou);
   const resolvidos = [...p.resolvidos, reacaoTokenId];
   const restantes = p.alvoIds.filter((id) => !resolvidos.includes(id));
@@ -852,7 +1010,15 @@ async function resolverPendente(defesa: Defesa, talentoReacaoId?: string, critic
   combate = await estado.limparPendente("concluir a ação pendente");
   await recarregar();
   const encerrou = await talvezEncerrarPorPa(p.atacanteId);
-  if (!encerrou) mostrarTela({ menu: p.atacanteId });
+  if (!encerrou) {
+    mostrarTela({ menu: p.atacanteId });
+  } else {
+    // Turno acabou dentro do popover de reação: fecha os popovers em vez
+    // de deixar a tela de reação órfã dizendo "Nenhuma reação pendente."
+    resolvendoReacao = false;
+    if (OBR.isAvailable) await fecharMenuToken();
+    else { reacaoTokenId = null; render(); }
+  }
 }
 
 async function marcarResultadoTeste(tokenId: string, acaoNome: string, falhou: boolean) {
@@ -942,6 +1108,16 @@ function bind() {
   cd?.addEventListener("change", () => (cdTeste = Number(cd.value) || 10));
   const overlay = app.querySelector<HTMLElement>("[data-acao-fundo]");
   overlay?.addEventListener("click", (e) => { if (e.target === overlay) { referenciaAberta = false; render(); } });
+  const toggleDados3d = app.querySelector<HTMLInputElement>("[data-config-dados3d]");
+  toggleDados3d?.addEventListener("change", () => {
+    void (async () => {
+      config = await estado.definirDados3d(toggleDados3d.checked);
+      if (config.dados3d && OBR.isAvailable) {
+        dicePresente = await rolador.verificarPresenca(true);
+      }
+      render();
+    })().catch((e) => { aviso = descreverErro(e); render(); });
+  });
   app.querySelectorAll<HTMLButtonElement>("[data-acao]").forEach((b) => b.addEventListener("click", () => {
     void acao(b).catch((e) => {
       console.error("[Degraus] ação falhou", e);
@@ -1016,11 +1192,14 @@ async function acao(b: HTMLButtonElement) {
     case "rolar-teste": {
       if (!t?.ficha) return;
       const atr = b.dataset.atr as Atributo;
-      const r = rolarTeste(degraus[atr], t.ficha.atributos[atr], cdTeste);
+      const { dados: faces } = dadosDoDegrau(degraus[atr]);
+      const rolagem = await rolarDados(faces, modificador(t.ficha.atributos[atr]), t.ficha.nome);
+      const r = resultadoTesteComDados(degraus[atr], t.ficha.atributos[atr], cdTeste, rolagem.dados);
       const deg = r.degrau === 0 ? "base" : r.degrau > 0 ? `+${r.degrau} vantagem` : `${r.degrau} desvantagem`;
       const texto = `${t.ficha.nome} · ${atr} (${deg}, ${r.rotuloDados}): [${r.dados.join(", ")}] ${fmtMod(r.modificador)} = ${r.total} vs CD ${r.cd} — ${ROTULO_GRAU[r.grau]}`;
       ultimoResultado = { atr, texto, grau: r.grau };
-      await anunciar(texto); return;
+      await anunciar(texto, "rolagem", resumoDeTeste(`${t.ficha.nome} · ${atr}`, r, rolagem.via));
+      return;
     }
     case "abrir-talento": talentoAberto = talentoAberto === b.dataset.id ? null : b.dataset.id!; aviso = ""; render(); return;
     case "add-talento": {
@@ -1079,28 +1258,52 @@ async function acao(b: HTMLButtonElement) {
       if (!t?.ficha) return;
       const eq = t.ficha.equipamentos.find((x) => x.id === b.dataset.id);
       if (!eq?.dadoDano) return;
-      const r = rolarDano(eq.dadoDano, false);
-      await anunciar(`${t.ficha.nome} · dano de ${eq.nome} d${r.faces}: ${r.bruto}${r.pisoAplicado ? ` → ${r.final} (Piso de Dano)` : ` = ${r.final}`}`);
+      const rolagem = await rolarDados([eq.dadoDano], 0, t.ficha.nome);
+      const r = resultadoDanoComBruto(eq.dadoDano, false, rolagem.dados[0]);
+      await anunciar(
+        `${t.ficha.nome} · dano de ${eq.nome} d${r.faces}: ${r.bruto}${r.pisoAplicado ? ` → ${r.final} (Piso de Dano)` : ` = ${r.final}`}`,
+        "dano",
+        {
+          titulo: `${t.ficha.nome} · dano de ${eq.nome}`, total: r.final,
+          detalhe: `d${r.faces}: ${r.bruto}${r.pisoAplicado ? ` → ${r.final} (Piso de Dano)` : ""}`,
+          grau: "dano", via: rolagem.via,
+        },
+      );
       return;
     }
     case "rolar-bloqueio-equip": {
       if (!t?.ficha) return;
       const eq = t.ficha.equipamentos.find((x) => x.id === b.dataset.id);
       if (!eq?.dadoBloqueio) return;
-      await anunciar(`${t.ficha.nome} · bloqueio de ${eq.nome} d${eq.dadoBloqueio}: ${rolarDado(eq.dadoBloqueio)} (dano sofrido = máx(1, dano − bloqueio))`);
+      const rolagem = await rolarDados([eq.dadoBloqueio], 0, t.ficha.nome);
+      await anunciar(
+        `${t.ficha.nome} · bloqueio de ${eq.nome} d${eq.dadoBloqueio}: ${rolagem.dados[0]} (dano sofrido = máx(1, dano − bloqueio))`,
+        "rolagem",
+        {
+          titulo: `${t.ficha.nome} · bloqueio de ${eq.nome}`, total: rolagem.dados[0],
+          detalhe: `d${eq.dadoBloqueio} · dano sofrido = máx(1, dano − bloqueio)`,
+          grau: "neutro", via: rolagem.via,
+        },
+      );
       return;
     }
     case "rolar-riqueza": {
       if (!t?.ficha) return;
       const f = t.ficha;
-      const r = rolarDado(f.dadoRiqueza);
+      const rolagem = await rolarDados([f.dadoRiqueza], 0, f.nome);
+      const r = rolagem.dados[0];
       const det = deteriorarRiqueza(f.dadoRiqueza, r);
       let texto = `${f.nome} · Dado de Riqueza d${f.dadoRiqueza}: ${r}`;
       if (r === 1) {
         texto += det.esgotou ? (f.riqueza <= 1 ? " — recursos esgotados!" : " — perde 1 Nível de Riqueza!") : ` — dado deteriora para d${det.dado}`;
         await salvarFichaAtual((x) => { x.dadoRiqueza = det.dado; if (det.esgotou && x.riqueza > 1) x.riqueza -= 1; });
       }
-      await anunciar(texto); return;
+      await anunciar(texto, "rolagem", {
+        titulo: `${f.nome} · Dado de Riqueza`, total: r,
+        detalhe: `d${f.dadoRiqueza}${r === 1 ? " — deteriora!" : ""}`,
+        grau: r === 1 ? "falha" : "neutro", via: rolagem.via,
+      });
+      return;
     }
     case "iniciar-combate":
       await salvarCombate("iniciar o combate", (c) => { c.ativo = true; c.rodada = 1; c.combatentes.forEach((x) => (x.agiu = false)); });
@@ -1262,18 +1465,23 @@ async function acao(b: HTMLButtonElement) {
         ficha.par = Math.max(0, ficha.par - custoPar);
       });
       let texto = `${f.nome} usa ${nomeAcao} (${[custoPa ? `${custoPa} PA` : "", custoPar ? `${custoPar} PAr` : ""].filter(Boolean).join(" + ")})`;
+      let resumo: ResumoRolagem | undefined;
       if (cfg.teste) {
         const atr = (cfg.teste.split(" ")[0] as Atributo);
         if (ATRIBUTOS.includes(atr)) {
           const c = combatenteDoMenu();
           const repetiu = (c?.repetidas ?? []).includes(nomeAcao);
-          const r = rolarTeste(repetiu ? -1 : 0, f.atributos[atr], cdTeste);
+          const degrau = repetiu ? -1 : 0;
+          const { dados: faces } = dadosDoDegrau(degrau);
+          const rolagem = await rolarDados(faces, modificador(f.atributos[atr]), f.nome);
+          const r = resultadoTesteComDados(degrau, f.atributos[atr], cdTeste, rolagem.dados);
           const falhou = r.grau === "falha" || r.grau === "falha-critica";
           await marcarResultadoTeste(menuTokenId, nomeAcao, falhou);
           texto += `: ${atr} [${r.dados.join(", ")}] ${fmtMod(r.modificador)} = ${r.total} vs CD ${r.cd} — ${ROTULO_GRAU[r.grau]}`;
+          resumo = resumoDeTeste(`${f.nome} · ${nomeAcao} (${atr})`, r, rolagem.via);
         }
       }
-      await anunciar(texto);
+      await anunciar(texto, "rolagem", resumo);
       menuCategoria = null;
       await recarregar();
       if (cfg.tipo !== "reacao") await talvezEncerrarPorPa(menuTokenId);
@@ -1400,6 +1608,7 @@ async function boot() {
     if (!editandoCampo()) render();
   });
   estado.onChatChange((c) => { chat = c; if (!editandoCampo()) render(); });
+  estado.onConfigChange((c) => { config = c; if (!editandoCampo()) render(); });
   estado.onTokensChange(() => void recarregar().catch((e) => console.warn("[Degraus] recarregar tokens falhou", e)));
   // Seleção só sincroniza o painel com o token selecionado no mapa.
   if (OBR.isAvailable && !menuTokenId && !reacaoTokenId) {
@@ -1418,6 +1627,7 @@ async function boot() {
   grade = carga.grade;
   combate = carga.combate;
   chat = carga.chat;
+  config = carga.config;
   tokens = carga.tokens;
   if (!selecionadoId && tokens.length) selecionadoId = tokens[0].id;
   if (carga.erros.length) {
@@ -1425,6 +1635,14 @@ async function boot() {
     aviso = `Parte do painel não carregou (${carga.erros.join("; ")}). Se a cena acabou de abrir, aguarde um instante.`;
   }
   render();
+  // Aquece o ready-check do Dice+ (cache) para a primeira rolagem não
+  // esperar; presença aparece nos Bastidores. Tela de resultado não checa.
+  if (OBR.isAvailable && !ehTelaResultado && !menuTokenId && !reacaoTokenId) {
+    void rolador.verificarPresenca().then((presente) => {
+      dicePresente = presente;
+      if (abaAtual === "bastidores" && !editandoCampo()) render();
+    }).catch(() => undefined);
+  }
   // Reação aberta de fora: relê o fresco com retry antes de concluir
   // que não há reação (a carga inicial pode ter vindo velha).
   if (reacaoTokenId && !diagnosticarReacao(combate, reacaoTokenId, tokens).pronta) {

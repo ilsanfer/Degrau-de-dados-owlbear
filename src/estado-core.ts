@@ -14,11 +14,11 @@
 import { adicionarAoGrupo } from "./combate-logic.ts";
 import type { TipoGrade } from "./combate-logic.ts";
 import {
-  CANAL_ROLAGENS, CHAT_KEY, CHAT_TETO, COMBATE_KEY, FICHA_KEY,
-  combatePadrao, fichaInvocado, fichaPadrao, normalizarChat,
-  normalizarCombate, normalizarFicha,
+  CHAT_KEY, CHAT_TETO, COMBATE_KEY, CONFIG_KEY, FICHA_KEY,
+  combatePadrao, configPadrao, normalizarChat,
+  normalizarCombate, normalizarConfig, normalizarFicha,
 } from "./model.ts";
-import type { EstadoCombate, EventoChat, Ficha, Grupo } from "./model.ts";
+import type { ConfigMesa, EstadoCombate, EventoChat, Ficha, Grupo, ResumoRolagem } from "./model.ts";
 
 export interface TokenInfo {
   id: string;
@@ -61,6 +61,7 @@ export interface CargaInicial {
   grade: GradeInfo;
   combate: EstadoCombate;
   chat: EventoChat[];
+  config: ConfigMesa;
   tokens: TokenInfo[];
   /** Falhas parciais já descritas; vazio = carregou tudo. */
   erros: string[];
@@ -74,11 +75,12 @@ export interface CargaInicial {
  * plano B: fallback por item + erro descrito para o aviso.
  */
 export async function carregarInicial(estado: Estado): Promise<CargaInicial> {
-  const rotulos = ["papel do jogador", "grade da cena", "combate", "chat", "tokens da cena"];
-  const [gm, grade, combate, chat, tokens] = await Promise.allSettled([
-    estado.ehGM(), estado.getGrade(), estado.getCombate(), estado.getChat(), estado.listarTokens(),
+  const rotulos = ["papel do jogador", "grade da cena", "combate", "chat", "configuração", "tokens da cena"];
+  const [gm, grade, combate, chat, config, tokens] = await Promise.allSettled([
+    estado.ehGM(), estado.getGrade(), estado.getCombate(), estado.getChat(),
+    estado.getConfig(), estado.listarTokens(),
   ]);
-  const resultados = [gm, grade, combate, chat, tokens];
+  const resultados = [gm, grade, combate, chat, config, tokens];
   const erros = resultados.flatMap((r, i) =>
     r.status === "rejected" ? [`${rotulos[i]}: ${descreverErro(r.reason)}`] : []);
   return {
@@ -86,6 +88,7 @@ export async function carregarInicial(estado: Estado): Promise<CargaInicial> {
     grade: grade.status === "fulfilled" ? grade.value : { ...GRADE_PADRAO },
     combate: combate.status === "fulfilled" ? combate.value : combatePadrao(),
     chat: chat.status === "fulfilled" ? chat.value : [],
+    config: config.status === "fulfilled" ? config.value : configPadrao(),
     tokens: tokens.status === "fulfilled" ? tokens.value : [],
     erros,
   };
@@ -101,6 +104,10 @@ export interface Estado {
   onCombateChange(cb: (c: EstadoCombate) => void): void;
   getChat(): Promise<EventoChat[]>;
   onChatChange(cb: (chat: EventoChat[]) => void): void;
+  getConfig(): Promise<ConfigMesa>;
+  onConfigChange(cb: (config: ConfigMesa) => void): void;
+  /** Liga/desliga os dados 3D (Dice+) para a mesa inteira. */
+  definirDados3d(ligado: boolean): Promise<ConfigMesa>;
   /** Operação nomeada sobre o combate: relê, aplica o delta, grava. */
   atualizarCombate(rotulo: string, mut: (c: EstadoCombate) => void): Promise<EstadoCombate>;
   marcarAgindo(tokenId: string): Promise<EstadoCombate>;
@@ -114,8 +121,12 @@ export interface Estado {
   atualizarFicha(tokenId: string, rotulo: string, mut: (f: Ficha) => void): Promise<Ficha>;
   /** Cria/substitui a ficha inteira (criação guiada e preset). */
   substituirFicha(tokenId: string, ficha: Ficha): Promise<void>;
-  /** Registra evento no chat persistente e anuncia para a sala. */
-  registrarEvento(texto: string, tipo?: string): Promise<EventoChat>;
+  /**
+   * Registra evento no chat persistente e anuncia para a sala. Com
+   * `resultado`, o anúncio é o cartão no canto da tela (sem notificação
+   * duplicada); sem, é a notificação de texto de sempre.
+   */
+  registrarEvento(texto: string, tipo?: string, resultado?: ResumoRolagem): Promise<EventoChat>;
 }
 
 /** Dependências de escrita/leitura de metadados (injetáveis para teste). */
@@ -174,6 +185,22 @@ export class EstadoCompartilhado implements Estado {
 
   onChatChange(_cb: (chat: EventoChat[]) => void): void { throw new ErroEstado("adaptador não implementou onChatChange"); }
 
+  async getConfig(): Promise<ConfigMesa> {
+    const meta = await this.deps.lerMetadadosSala();
+    return normalizarConfig(meta[CONFIG_KEY]);
+  }
+
+  onConfigChange(_cb: (config: ConfigMesa) => void): void { throw new ErroEstado("adaptador não implementou onConfigChange"); }
+
+  definirDados3d(ligado: boolean): Promise<ConfigMesa> {
+    return this.escrever(ligado ? "ligar os dados 3D" : "desligar os dados 3D", async () => {
+      const meta = await this.deps.lerMetadadosSala();
+      const config = { ...normalizarConfig(meta[CONFIG_KEY]), dados3d: ligado };
+      await this.deps.gravarMetadadosSala({ [CONFIG_KEY]: config });
+      return config;
+    });
+  }
+
   atualizarCombate(rotulo: string, mut: (c: EstadoCombate) => void): Promise<EstadoCombate> {
     return this.escrever(rotulo, async () => {
       const meta = await this.deps.lerMetadadosSala();
@@ -230,12 +257,13 @@ export class EstadoCompartilhado implements Estado {
     return this.escrever("salvar a ficha", () => this.deps.gravarFichaItem(tokenId, ficha));
   }
 
-  registrarEvento(texto: string, tipo = "rolagem"): Promise<EventoChat> {
+  registrarEvento(texto: string, tipo = "rolagem", resultado?: ResumoRolagem): Promise<EventoChat> {
     return this.escrever("registrar no chat da mesa", async () => {
       const autor = await this.deps.nomeJogador();
       const evento: EventoChat = {
         id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
         quando: Date.now(), tipo, texto, autor,
+        ...(resultado ? { resultado } : {}),
       };
       const meta = await this.deps.lerMetadadosSala();
       const chat = [...normalizarChat(meta[CHAT_KEY]), evento].slice(-CHAT_TETO);
@@ -243,8 +271,13 @@ export class EstadoCompartilhado implements Estado {
       // Anúncio é cortesia: se falhar, o evento já está salvo no chat.
       await this.deps.transmitirEvento(evento).catch((e) =>
         console.warn("[Degraus] broadcast do evento falhou (chat salvo):", e));
-      await this.deps.notificarEvento(texto).catch((e) =>
-        console.warn("[Degraus] notificação do evento falhou (chat salvo):", e));
+      // Com resultado, o cartão no canto é o anúncio (quem rolou mostra o
+      // seu; os outros clientes mostram pelo broadcast). Notificar também
+      // duplicaria o mesmo número na tela.
+      if (!resultado) {
+        await this.deps.notificarEvento(texto).catch((e) =>
+          console.warn("[Degraus] notificação do evento falhou (chat salvo):", e));
+      }
       return evento;
     });
   }

@@ -8,6 +8,7 @@ export const CANAL_CAMERA = "com.degrausdedados/camera";
 export const INDICADOR_KEY = "com.degrausdedados/indicador";
 export const CHAT_KEY = "com.degrausdedados/chat";
 export const CHAT_TETO = 200;
+export const CONFIG_KEY = "com.degrausdedados/config";
 
 export const ATRIBUTOS = ["FOR", "DES", "INT", "VON"] as const;
 export type Atributo = (typeof ATRIBUTOS)[number];
@@ -296,10 +297,58 @@ export interface AcaoPendente {
   talentoReacaoId?: string;
   teste?: { degrau: number; rotuloDados: string; dados: number[]; modificador: number; total: number; cd: number; grau: string };
 }
-export interface EventoChat { id: string; quando: number; tipo: string; texto: string; autor?: string }
+/** Configuração da mesa (metadados da sala; o mestre ajusta nos Bastidores). */
+export interface ConfigMesa {
+  /** Dados 3D via Dice+ quando ele estiver na sala. Padrão: ligado. */
+  dados3d: boolean;
+}
+export function configPadrao(): ConfigMesa {
+  return { dados3d: true };
+}
+export function normalizarConfig(bruto: unknown): ConfigMesa {
+  if (!bruto || typeof bruto !== "object") return configPadrao();
+  const b = bruto as Record<string, unknown>;
+  return { dados3d: b.dados3d !== false };
+}
+
+/**
+ * Resumo de uma rolagem para o cartão discreto no canto da tela.
+ * Viaja no evento do chat (persistente) e no broadcast para os outros
+ * clientes — pequeno de propósito, sem estado de jogo.
+ */
+export interface ResumoRolagem {
+  titulo: string;
+  total: number;
+  detalhe: string;
+  grau?: "critico" | "sucesso" | "falha" | "falha-critica" | "dano" | "neutro";
+  via?: "dice-plus" | "calculada";
+}
+export function normalizarResumo(bruto: unknown): ResumoRolagem | undefined {
+  if (!bruto || typeof bruto !== "object") return undefined;
+  const b = bruto as Record<string, unknown>;
+  if (typeof b.titulo !== "string" || typeof b.total !== "number" || !Number.isFinite(b.total)) {
+    return undefined;
+  }
+  const graus = ["critico", "sucesso", "falha", "falha-critica", "dano", "neutro"];
+  return {
+    titulo: b.titulo.slice(0, 80),
+    total: b.total,
+    detalhe: typeof b.detalhe === "string" ? b.detalhe.slice(0, 160) : "",
+    grau: graus.includes(b.grau as string) ? (b.grau as ResumoRolagem["grau"]) : undefined,
+    via: b.via === "dice-plus" || b.via === "calculada" ? b.via : undefined,
+  };
+}
+
+export interface EventoChat {
+  id: string; quando: number; tipo: string; texto: string; autor?: string;
+  resultado?: ResumoRolagem;
+}
 export function normalizarChat(bruto: unknown): EventoChat[] {
   if (!Array.isArray(bruto)) return [];
-  return bruto.filter((e) => e && typeof e.texto === "string").slice(-200);
+  return bruto
+    .filter((e) => e && typeof e.texto === "string")
+    .map((e) => ({ ...e, resultado: normalizarResumo(e.resultado) }))
+    .slice(-200);
 }
 export function combatePadrao(): EstadoCombate {
   return { ativo: false, rodada: 1, iniciativa: "aliados", combatentes: [], agindoId: null, alvosIds: [], pendente: null, auraMovimentoId: null };

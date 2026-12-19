@@ -135,3 +135,30 @@ test("área: raio do texto de alcance do talento", () => {
   assert.equal(raioAreaQuadrados("Área 3q"), 3);
   assert.equal(raioAreaQuadrados("Curto (6q)"), 0);
 });
+
+test("dados prontos (Dice+): resolução usa os valores 3D, sem rolar de novo", () => {
+  const a = lutador("Atacante"); const alvo = lutador("Alvo");
+  // rng que explodiria o resultado se fosse usado: prova que não rolou.
+  const rngProibido = () => { throw new Error("não deveria rolar"); };
+  const s = resolverAtaque({
+    atacante: a, alvo, atributo: "FOR", degrauBase: 0, defesa: "esquiva",
+    dadoDano: 6, rotuloAcao: "Atacar", rng: rngProibido,
+    testePronto: {
+      degrau: 0, rotuloDados: "2d8", dados: [7, 3], modificador: 0,
+      total: 10, cd: 10, grau: "sucesso",
+    },
+    danoBrutoPronto: 2,
+  });
+  assert.equal(s.teste?.total, 10);
+  assert.equal(s.danoFinal, 3); // piso do d6
+  assert.equal(s.alvo.pv.atual, 12);
+  // Bloquear com dano e bloqueio prontos (um pedido Dice+ só).
+  const b = resolverAtaque({
+    atacante: a, alvo: lutador("Alvo"), atributo: "FOR", degrauBase: 0,
+    defesa: "bloqueio", dadoDano: 6, rotuloAcao: "Atacar", rng: rngProibido,
+    danoBrutoPronto: 4, bloqueioBrutoPronto: 6,
+  });
+  assert.equal(b.danoBruto, 4);
+  assert.equal(b.bloqueio, 6);
+  assert.equal(b.danoFinal, 1);
+});

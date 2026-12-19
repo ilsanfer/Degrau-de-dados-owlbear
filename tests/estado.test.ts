@@ -2,13 +2,15 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { EstadoCompartilhado, carregarInicial, descreverErro } from "../src/estado-core.ts";
 import type { DepsEstado, Estado } from "../src/estado-core.ts";
-import { CHAT_KEY, COMBATE_KEY, FICHA_KEY, combatePadrao, fichaPadrao } from "../src/model.ts";
+import { CHAT_KEY, COMBATE_KEY, CONFIG_KEY, FICHA_KEY, combatePadrao, fichaPadrao } from "../src/model.ts";
 
 /** Backend falso em memória: simula os metadados compartilhados da sala. */
 function backendFalso() {
   const sala: Record<string, unknown> = {};
   const itens = new Map<string, { nome: string; metadata: Record<string, unknown> }>();
   const erros: string[] = [];
+  const notificacoes: string[] = [];
+  const transmissoes: unknown[] = [];
   let falharGravacao = false;
   const deps: DepsEstado = {
     lerMetadadosSala: async () => structuredClone(sala),
@@ -28,11 +30,11 @@ function backendFalso() {
     },
     nomeJogador: async () => "Jogador Teste",
     notificarErro: async (texto) => { erros.push(texto); },
-    transmitirEvento: async () => undefined,
-    notificarEvento: async () => undefined,
+    transmitirEvento: async (evento) => { transmissoes.push(evento); },
+    notificarEvento: async (texto) => { notificacoes.push(texto); },
   };
   return {
-    sala, itens, erros, deps,
+    sala, itens, erros, notificacoes, transmissoes, deps,
     falhar: (v: boolean) => { falharGravacao = v; },
   };
 }
@@ -124,6 +126,7 @@ test("carregarInicial lista tokens mesmo se grade/combate rejeitarem (v0.4.0)", 
     getGrade: async () => { throw { message: "Scene not ready" }; },
     getCombate: async () => { throw { code: "ROOM_ERROR" }; },
     getChat: async () => [],
+    getConfig: async () => ({ dados3d: false }),
     listarTokens: async () => [
       { id: "pj1", nome: "Fighter", ficha: null },
       { id: "lac1", nome: "Lacaio 1", ficha: null },
@@ -134,6 +137,7 @@ test("carregarInicial lista tokens mesmo se grade/combate rejeitarem (v0.4.0)", 
   assert.equal(carga.ehGM, true);
   assert.deepEqual(carga.grade, { dpi: 150, temGrade: true, tipo: "SQUARE" });
   assert.equal(carga.combate.ativo, false);
+  assert.equal(carga.config.dados3d, false);
   assert.equal(carga.erros.length, 2);
   assert.match(carga.erros.join(" "), /Scene not ready/);
   assert.doesNotMatch(carga.erros.join(" "), /object Object/);
@@ -146,6 +150,7 @@ test("carregarInicial sem falhas não gera erros e preserva valores", async () =
     getGrade: async () => ({ dpi: 200, temGrade: false, tipo: "HEX_VERTICAL" }),
     getCombate: async () => ({ ...combatePadrao(), ativo: true, rodada: 2 }),
     getChat: async () => [{ id: "e1", quando: 1, tipo: "sistema", texto: "oi" }],
+    getConfig: async () => ({ dados3d: true }),
     listarTokens: async () => [],
   } as unknown as Estado;
   const carga = await carregarInicial(estado);
@@ -153,4 +158,38 @@ test("carregarInicial sem falhas não gera erros e preserva valores", async () =
   assert.equal(carga.grade.dpi, 200);
   assert.equal(carga.combate.rodada, 2);
   assert.equal(carga.chat.length, 1);
+  assert.equal(carga.config.dados3d, true);
+});
+
+test("config da mesa: padrão ligado, definirDados3d relê e grava o delta", async () => {
+  const b = backendFalso();
+  const estado = new EstadoCompartilhado(b.deps);
+  assert.equal((await estado.getConfig()).dados3d, true); // padrão ligado
+  const desligada = await estado.definirDados3d(false);
+  assert.equal(desligada.dados3d, false);
+  assert.deepEqual(b.sala[CONFIG_KEY], { dados3d: false });
+  assert.equal((await estado.getConfig()).dados3d, false);
+  await estado.definirDados3d(true);
+  assert.equal((await estado.getConfig()).dados3d, true);
+});
+
+test("registrarEvento com resultado: cartão no broadcast, sem notificação duplicada", async () => {
+  const b = backendFalso();
+  const estado = new EstadoCompartilhado(b.deps);
+  const resumo = {
+    titulo: "Fighter · Atacar → Lacaio 1", total: 10,
+    detalhe: "2d8 [7, 3] +0 vs CD 10 — Sucesso · dano 2",
+    grau: "sucesso" as const, via: "dice-plus" as const,
+  };
+  const evento = await estado.registrarEvento("Fighter acerta", "dano", resumo);
+  assert.deepEqual(evento.resultado, resumo);
+  assert.equal(b.notificacoes.length, 0); // cartão substitui a notificação
+  assert.equal(b.transmissoes.length, 1);
+  assert.deepEqual(
+    (b.transmissoes[0] as { resultado: unknown }).resultado, resumo);
+  const chat = b.sala[CHAT_KEY] as Array<{ resultado?: unknown }>;
+  assert.deepEqual(chat[0].resultado, resumo);
+  // Sem resultado, a notificação de texto continua.
+  await estado.registrarEvento("Combate iniciado", "sistema");
+  assert.deepEqual(b.notificacoes, ["Combate iniciado"]);
 });

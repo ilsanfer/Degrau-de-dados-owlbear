@@ -4,11 +4,11 @@ import OBR from "@owlbear-rodeo/sdk";
 import { EstadoCompartilhado, ErroEstado, descreverErro } from "./estado-core";
 import type { DepsEstado, Estado, GradeInfo, TokenInfo } from "./estado-core";
 import {
-  CANAL_ROLAGENS, CHAT_KEY, CHAT_TETO, COMBATE_KEY, FICHA_KEY,
-  combatePadrao, fichaInvocado, fichaPadrao, normalizarChat,
-  normalizarCombate, normalizarFicha,
+  CANAL_ROLAGENS, CHAT_KEY, CHAT_TETO, COMBATE_KEY, CONFIG_KEY, FICHA_KEY,
+  combatePadrao, configPadrao, fichaInvocado, fichaPadrao, normalizarChat,
+  normalizarCombate, normalizarConfig, normalizarFicha,
 } from "./model";
-import type { EstadoCombate, EventoChat, Ficha, Grupo } from "./model";
+import type { ConfigMesa, EstadoCombate, EventoChat, Ficha, Grupo, ResumoRolagem } from "./model";
 import { adicionarAoGrupo } from "./combate-logic";
 
 export { ErroEstado, carregarInicial, descreverErro } from "./estado-core";
@@ -106,6 +106,10 @@ class ObrEstado extends EstadoCompartilhado {
   override onChatChange(cb: (chat: EventoChat[]) => void): void {
     OBR.room.onMetadataChange((meta) => cb(normalizarChat(meta[CHAT_KEY])));
   }
+
+  override onConfigChange(cb: (config: ConfigMesa) => void): void {
+    OBR.room.onMetadataChange((meta) => cb(normalizarConfig(meta[CONFIG_KEY])));
+  }
 }
 
 // ---------- Modo demo (fora do Owlbear): dados locais p/ testar a UI ----------
@@ -116,6 +120,7 @@ interface DemoData {
   tokens: TokenInfo[];
   combate: EstadoCombate;
   chat?: EventoChat[];
+  config?: ConfigMesa;
 }
 
 function demoInicial(): DemoData {
@@ -140,12 +145,14 @@ class DemoEstado implements Estado {
   private tokenCbs: Array<() => void> = [];
   private combateCbs: Array<(c: EstadoCombate) => void> = [];
   private chatCbs: Array<(c: EventoChat[]) => void> = [];
+  private configCbs: Array<(c: ConfigMesa) => void> = [];
 
   constructor() {
     try {
       const raw = localStorage.getItem(DEMO_KEY);
       this.data = raw ? (JSON.parse(raw) as DemoData) : demoInicial();
       this.data.combate = normalizarCombate(this.data.combate);
+      this.data.config = normalizarConfig(this.data.config);
       for (const t of this.data.tokens) {
         if (t.ficha) t.ficha = normalizarFicha(t.ficha, t.nome);
       }
@@ -170,6 +177,14 @@ class DemoEstado implements Estado {
   onCombateChange(cb: (c: EstadoCombate) => void): void { this.combateCbs.push(cb); }
   async getChat(): Promise<EventoChat[]> { return structuredClone(this.data.chat ?? []); }
   onChatChange(cb: (chat: EventoChat[]) => void): void { this.chatCbs.push(cb); }
+  async getConfig(): Promise<ConfigMesa> { return structuredClone(this.data.config ?? configPadrao()); }
+  onConfigChange(cb: (config: ConfigMesa) => void): void { this.configCbs.push(cb); }
+  async definirDados3d(ligado: boolean): Promise<ConfigMesa> {
+    this.data.config = { ...(this.data.config ?? configPadrao()), dados3d: ligado };
+    this.persist();
+    this.configCbs.forEach((cb) => cb(structuredClone(this.data.config!)));
+    return structuredClone(this.data.config);
+  }
 
   async atualizarCombate(_rotulo: string, mut: (c: EstadoCombate) => void): Promise<EstadoCombate> {
     const combate = normalizarCombate(structuredClone(this.data.combate));
@@ -232,10 +247,11 @@ class DemoEstado implements Estado {
     this.tokenCbs.forEach((cb) => cb());
   }
 
-  async registrarEvento(texto: string, tipo = "rolagem"): Promise<EventoChat> {
+  async registrarEvento(texto: string, tipo = "rolagem", resultado?: ResumoRolagem): Promise<EventoChat> {
     const evento: EventoChat = {
       id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
       quando: Date.now(), tipo, texto, autor: "demo",
+      ...(resultado ? { resultado } : {}),
     };
     this.data.chat = [...(this.data.chat ?? []), evento].slice(-CHAT_TETO);
     this.persist();

@@ -14,7 +14,8 @@ import { raioEspacosDoItem } from "./estado";
 import { criarEstado } from "./estado";
 import { sincronizarIndicadores } from "./indicadores";
 import { abrirMenuToken, fecharMenuToken } from "./menu-token";
-import { CANAL_CAMERA, CANAL_ROLAGENS, FICHA_KEY, INDICADOR_KEY, normalizarFicha } from "./model";
+import { CANAL_CAMERA, CANAL_ROLAGENS, FICHA_KEY, INDICADOR_KEY, normalizarFicha, normalizarResumo } from "./model";
+import { mostrarResultadoCanto } from "./resultado-popover";
 import type { EstadoCombate, Ficha, Grupo } from "./model";
 import { urlPagina } from "./versao";
 
@@ -402,11 +403,17 @@ OBR.onReady(() => {
   registrarFerramentaEMenus();
 
   OBR.broadcast.onMessage(CANAL_ROLAGENS, (e) => {
-    const m = e.data as { texto: string; autor?: string };
-    if (m && typeof m.texto === "string") {
-      void OBR.notification.show(m.autor ? `${m.autor}: ${m.texto}` : m.texto, "INFO")
-        .catch(() => undefined);
+    const m = e.data as { texto: string; autor?: string; resultado?: unknown };
+    if (!m || typeof m.texto !== "string") return;
+    // Rolagem com resumo: cartão discreto no canto, sem notificação
+    // duplicada com o mesmo número. Demais eventos: notificação de texto.
+    const resumo = normalizarResumo(m.resultado);
+    if (resumo) {
+      void mostrarResultadoCanto(resumo);
+      return;
     }
+    void OBR.notification.show(m.autor ? `${m.autor}: ${m.texto}` : m.texto, "INFO")
+      .catch(() => undefined);
   });
 
   OBR.broadcast.onMessage(CANAL_CAMERA, (e) => {

@@ -229,3 +229,17 @@ textarea { width: 100%; box-sizing: border-box; }
 
 .erro-resumo{background:#3d1626;border:1px solid #e05260;border-radius:10px;padding:10px 14px;margin:10px 0;color:#ffd9de}
 .erro-resumo ul{margin:6px 0 0;padding-left:18px}
+
+/* Cartão de resultado no canto inferior (popover próprio, some sozinho) */
+.resultado-canto { margin: 8px; padding: 10px 14px; border-color: var(--roxo); }
+.resultado-canto-topo { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; }
+.resultado-canto-titulo { font-weight: 700; color: var(--roxo-claro); font-size: 13px; }
+.resultado-canto-total { font-size: 34px; font-weight: 800; line-height: 1; color: var(--texto); }
+.resultado-canto-detalhe { margin: 4px 0 0; color: var(--suave); font-size: 12.5px; }
+.resultado-canto.grau-critico { border-color: var(--ouro); box-shadow: 0 0 18px rgba(217,180,91,.35); }
+.resultado-canto.grau-critico .resultado-canto-total { color: #ffe9b0; }
+.resultado-canto.grau-sucesso { border-color: var(--verde); }
+.resultado-canto.grau-falha { border-color: rgba(224,82,96,.6); }
+.resultado-canto.grau-falha-critica { border-color: var(--vermelho); box-shadow: 0 0 18px rgba(224,82,96,.3); }
+.resultado-canto.grau-dano { border-color: var(--vermelho); }
+.resultado-canto.grau-dano .resultado-canto-total { color: #ffb3ba; }
