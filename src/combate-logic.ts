@@ -1,0 +1,180 @@
+// Lógica pura do combate (etapa 2) — sem dependência do Owlbear.
+// Fluxo aprovado pelo Ilbert: falha não corta o turno, só decide para onde a
+// iniciativa vai ao encerrar; movimento gasta PAr primeiro, depois PA.
+import type { Combatente, EstadoCombate, Grupo } from "./model.ts";
+
+export function grupoOposto(g: Grupo): Grupo {
+  return g === "aliados" ? "inimigos" : "aliados";
+}
+
+/** Quem pode agir agora: grupo com a iniciativa e que ainda não agiu na rodada. */
+export function viaveis(c: EstadoCombate): Combatente[] {
+  if (!c.ativo) return [];
+  return c.combatentes.filter((x) => x.grupo === c.iniciativa && !x.agiu);
+}
+
+/** Tokens que recebem exclamação: todos os viáveis, ou só quem está agindo. */
+export function comExclamacao(c: EstadoCombate): string[] {
+  if (!c.ativo) return [];
+  if (c.agindoId) return c.combatentes.some((x) => x.tokenId === c.agindoId) ? [c.agindoId] : [];
+  return viaveis(c).map((x) => x.tokenId);
+}
+
+/**
+ * Destino da iniciativa ao encerrar o turno de `quem`:
+ * houve falha em algum teste do turno → grupo oposto; senão o grupo mantém.
+ * Se o grupo de destino não tem ninguém por agir mas o outro tem, vai para quem tem.
+ */
+export function destinoIniciativa(c: EstadoCombate, quem: Combatente): Grupo {
+  const desejado = quem.falhou ? grupoOposto(quem.grupo) : quem.grupo;
+  const temViavel = (g: Grupo) => c.combatentes.some((x) => x.grupo === g && !x.agiu && x.tokenId !== quem.tokenId);
+  if (temViavel(desejado)) return desejado;
+  const outro = grupoOposto(desejado);
+  if (temViavel(outro)) return outro;
+  return desejado;
+}
+
+/**
+ * Encerra o turno de um combatente no estado (puro): marca agiu, decide a
+ * iniciativa e vira a rodada quando todos agiram. Retorna novo estado.
+ */
+export function encerrarTurnoEstado(c: EstadoCombate, tokenId: string): EstadoCombate {
+  const novo: EstadoCombate = structuredClone(c);
+  const quem = novo.combatentes.find((x) => x.tokenId === tokenId);
+  if (!quem) return novo;
+  quem.agiu = true;
+  novo.iniciativa = destinoIniciativa(novo, quem);
+  quem.falhou = false;
+  quem.repetidas = [];
+  if (novo.agindoId === tokenId) novo.agindoId = null;
+  if (novo.combatentes.length && novo.combatentes.every((x) => x.agiu)) {
+    novo.rodada += 1;
+    for (const x of novo.combatentes) { x.agiu = false; x.falhou = false; x.repetidas = []; }
+    // nova rodada começa com o grupo que ficou com a iniciativa
+  }
+  return novo;
+}
+
+/** Movimento gasta PAr primeiro; sem PAr, gasta PA. Null se não tem nenhum. */
+export function gastarMovimento(pa: number, par: number): { pa: number; par: number; gasto: "PAr" | "PA" } | null {
+  if (par > 0) return { pa, par: par - 1, gasto: "PAr" };
+  if (pa > 0) return { pa: pa - 1, par, gasto: "PA" };
+  return null;
+}
+
+/**
+ * Fôlego de Combate generalizado por categoria (PA/PAr máximos variam):
+ * restaura descontando a Dívida na ordem PAr → PA → PA...
+ */
+export function aplicarFolegoMax(paMax: number, parMax: number, divida: number): { pa: number; par: number; divida: number } {
+  let pa = paMax;
+  let par = parMax;
+  let d = Math.max(0, Math.trunc(divida) || 0);
+  while (d > 0 && par > 0) { par -= 1; d -= 1; }
+  while (d > 0 && pa > 0) { pa -= 1; d -= 1; }
+  return { pa, par, divida: 0 };
+}
+
+/** Máximos de PA/PAr por tipo/categoria da ficha. */
+export function paParMaximos(tipo: "personagem" | "ameaca", categoria?: string): { pa: number; par: number } {
+  if (tipo !== "ameaca") return { pa: 2, par: 1 };
+  switch (categoria) {
+    case "lacaio": return { pa: 1, par: 1 };
+    case "elite": return { pa: 3, par: 1 };
+    case "chefe": return { pa: 2, par: 0 };
+    default: return { pa: 2, par: 1 };
+  }
+}
+
+/** Distância em quadrados (Chebyshev: diagonal conta 1), como a grade do Owlbear. */
+export function distanciaQuadrados(
+  a: { x: number; y: number }, b: { x: number; y: number }, dpi: number,
+): number {
+  if (!dpi || dpi <= 0) return 0;
+  return Math.max(Math.abs(a.x - b.x), Math.abs(a.y - b.y)) / dpi;
+}
+
+/** Alcance máximo em quadrados a partir do texto da arma/talento. */
+export function alcanceMaxQuadrados(alcance: string | undefined): number {
+  const s = (alcance ?? "").toLowerCase();
+  const numero = s.match(/(\d+)\s*q/);
+  if (/adjacente|corpo a corpo/.test(s)) return 1.5; // adjacente com folga p/ tokens grandes
+  if (numero) return Number(numero[1]);
+  if (/longo/.test(s)) return 18;
+  if (/m[ée]dio/.test(s)) return 12;
+  if (/curto/.test(s)) return 6;
+  return 1.5;
+}
+
+export function ehCorpoACorpo(alcance: string | undefined): boolean {
+  return alcanceMaxQuadrados(alcance) <= 1.5;
+}
+
+/**
+ * Filtro de opções por alcance: existe alvo do grupo oposto dentro do alcance?
+ * Sem grade (dpi inválido/grade desligada) mostra tudo.
+ */
+export function opcaoDentroDoAlcance(
+  alcance: string | undefined,
+  origem: { x: number; y: number },
+  alvos: Array<{ x: number; y: number }>,
+  dpi: number,
+  temGrade: boolean,
+): boolean {
+  if (!temGrade || !dpi) return true;
+  const max = alcanceMaxQuadrados(alcance);
+  return alvos.some((alvo) => distanciaQuadrados(origem, alvo, dpi) <= max);
+}
+
+export function proporcao(atual: number, max: number): number {
+  if (!max || max <= 0) return 0;
+  return Math.max(0, Math.min(1, atual / max));
+}
+
+function hexParaRgb(hex: string): [number, number, number] {
+  const n = parseInt(hex.replace("#", ""), 16);
+  return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+}
+function rgbParaHex(r: number, g: number, b: number): string {
+  const p = (v: number) => Math.round(Math.max(0, Math.min(255, v))).toString(16).padStart(2, "0");
+  return `#${p(r)}${p(g)}${p(b)}`;
+}
+
+/**
+ * Cor do arco de PV: vermelho vivo acima de 50%; abaixo, escurece em
+ * gradiente até um vermelho quase preto em 0% (leitura sem revelar número).
+ */
+export function corArcoPv(prop: number): string {
+  const vivo = "#e05260";
+  if (prop >= 0.5) return vivo;
+  const escuro = "#3d0a10";
+  const t = Math.max(0, Math.min(1, prop / 0.5)); // 0 em 0%, 1 em 50%
+  const [r1, g1, b1] = hexParaRgb(escuro);
+  const [r2, g2, b2] = hexParaRgb(vivo);
+  return rgbParaHex(r1 + (r2 - r1) * t, g1 + (g2 - g1) * t, b1 + (b2 - b1) * t);
+}
+
+export const COR_ARCO_PM = "#4a7dd6";
+
+/** Pontos de um arco (graus: 0 = direita, cresce no sentido horário da tela). */
+export function pontosArco(
+  centro: { x: number; y: number }, raio: number,
+  inicioGraus: number, fimGraus: number, segmentos = 24,
+): Array<{ x: number; y: number }> {
+  const pontos: Array<{ x: number; y: number }> = [];
+  const total = Math.max(2, Math.round(segmentos * Math.abs(fimGraus - inicioGraus) / 180));
+  for (let i = 0; i <= total; i++) {
+    const ang = ((inicioGraus + ((fimGraus - inicioGraus) * i) / total) * Math.PI) / 180;
+    pontos.push({ x: centro.x + raio * Math.cos(ang), y: centro.y + raio * Math.sin(ang) });
+  }
+  return pontos;
+}
+
+/** Sigla curta de condição para o ícone no token. */
+export function siglaCondicao(nome: string): string {
+  const mapa: Record<string, string> = {
+    "Atordoado": "At", "Caído": "Ca", "Exposto": "Ex", "Flanqueado": "Fl",
+    "Fora de Combate": "FC", "Sangrando": "Sa", "Terreno Difícil": "TD",
+  };
+  return mapa[nome] ?? nome.slice(0, 2);
+}

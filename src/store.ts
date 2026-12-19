@@ -1,13 +1,17 @@
 import OBR from "@owlbear-rodeo/sdk";
 import {
   CANAL_ROLAGENS,
+  CHAT_KEY,
+  CHAT_TETO,
   COMBATE_KEY,
   FICHA_KEY,
   EstadoCombate,
+  EventoChat,
   Ficha,
   combatePadrao,
   fichaInvocado,
   fichaPadrao,
+  normalizarChat,
   normalizarCombate,
   normalizarFicha,
 } from "./model";
@@ -16,7 +20,10 @@ export interface TokenInfo {
   id: string;
   nome: string;
   ficha: Ficha | null;
+  posicao?: { x: number; y: number };
 }
+
+export interface GradeInfo { dpi: number; temGrade: boolean }
 
 export interface MensagemRolagem {
   id: string;
@@ -33,12 +40,19 @@ export interface Store {
   getCombate(): Promise<EstadoCombate>;
   salvarCombate(c: EstadoCombate): Promise<void>;
   onCombateChange(cb: (c: EstadoCombate) => void): void;
-  anunciarRolagem(texto: string): Promise<void>;
+  anunciarRolagem(texto: string, tipo?: string): Promise<void>;
+  getChat(): Promise<EventoChat[]>;
+  onChatChange(cb: (chat: EventoChat[]) => void): void;
   onRolagemRemota(cb: (m: MensagemRolagem) => void): void;
+  ehGM(): Promise<boolean>;
+  getGrade(): Promise<GradeInfo>;
 }
 
 class ObrStore implements Store {
   demo = false;
+  async ehGM(): Promise<boolean> {
+    return (await OBR.player.getRole().catch(() => "PLAYER")) === "GM";
+  }
 
   async listarTokens(): Promise<TokenInfo[]> {
     const items = await OBR.scene.items.getItems((i) => i.layer === "CHARACTER" || i.layer === "MOUNT");
@@ -46,6 +60,7 @@ class ObrStore implements Store {
       id: i.id,
       nome: i.name,
       ficha: normalizarFicha(i.metadata[FICHA_KEY], i.name),
+      posicao: { x: i.position.x, y: i.position.y },
     }));
   }
 
@@ -63,6 +78,15 @@ class ObrStore implements Store {
     OBR.scene.onReadyChange(() => cb());
   }
 
+  async getGrade(): Promise<GradeInfo> {
+    const [dpi, opacidade] = await Promise.all([
+      OBR.scene.grid.getDpi().catch(() => 150),
+      OBR.scene.grid.getOpacity().catch(() => 1),
+    ]);
+    // Grade desligada no Owlbear = opacidade 0; aí o menu não filtra por alcance.
+    return { dpi: dpi || 150, temGrade: opacidade > 0 };
+  }
+
   async getCombate(): Promise<EstadoCombate> {
     const meta = await OBR.room.getMetadata();
     return normalizarCombate(meta[COMBATE_KEY]);
@@ -76,15 +100,23 @@ class ObrStore implements Store {
     OBR.room.onMetadataChange((meta) => cb(normalizarCombate(meta[COMBATE_KEY])));
   }
 
-  async anunciarRolagem(texto: string): Promise<void> {
+  async getChat(): Promise<EventoChat[]> {
+    const meta = await OBR.room.getMetadata().catch(() => ({}));
+    return normalizarChat((meta as Record<string, unknown>)[CHAT_KEY]);
+  }
+  onChatChange(cb: (chat: EventoChat[]) => void): void {
+    OBR.room.onMetadataChange((meta) => cb(normalizarChat((meta as Record<string, unknown>)[CHAT_KEY])));
+  }
+  /** Registra no chat persistente da sala (teto CHAT_TETO) + notificação discreta. */
+  async anunciarRolagem(texto: string, tipo = "rolagem"): Promise<void> {
     const autor = await OBR.player.getName().catch(() => undefined);
-    const msg: MensagemRolagem = {
+    const evento: EventoChat = {
       id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
-      texto,
-      autor,
-      quando: Date.now(),
+      quando: Date.now(), tipo, texto, autor,
     };
-    await OBR.broadcast.sendMessage(CANAL_ROLAGENS, msg, { destination: "REMOTE" });
+    const chat = [...(await this.getChat()), evento].slice(-CHAT_TETO);
+    await OBR.room.setMetadata({ [CHAT_KEY]: chat }).catch(() => undefined);
+    await OBR.broadcast.sendMessage(CANAL_ROLAGENS, evento, { destination: "REMOTE" }).catch(() => undefined);
     await OBR.notification.show(texto, "INFO").catch(() => undefined);
   }
 
@@ -103,6 +135,7 @@ const DEMO_KEY = "degraus-demo-v1";
 interface DemoData {
   tokens: TokenInfo[];
   combate: EstadoCombate;
+  chat?: EventoChat[];
 }
 
 function demoInicial(): DemoData {
@@ -113,9 +146,9 @@ function demoInicial(): DemoData {
   melpomene.pm = { atual: 10, max: 10 };
   return {
     tokens: [
-      { id: "demo-invocado", nome: "O Invocado", ficha: fichaInvocado() },
-      { id: "demo-melpomene", nome: "Melpomene", ficha: melpomene },
-      { id: "demo-bandido", nome: "Bandido (sem ficha)", ficha: null },
+      { id: "demo-invocado", nome: "O Invocado", ficha: fichaInvocado(), posicao: { x: 0, y: 0 } },
+      { id: "demo-melpomene", nome: "Melpomene", ficha: melpomene, posicao: { x: 300, y: 0 } },
+      { id: "demo-bandido", nome: "Bandido (sem ficha)", ficha: null, posicao: { x: 150, y: 0 } },
     ],
     combate: combatePadrao(),
   };
@@ -123,9 +156,12 @@ function demoInicial(): DemoData {
 
 class DemoStore implements Store {
   demo = true;
+  async ehGM(): Promise<boolean> { return true; } // demo: selo GM
+  async getGrade(): Promise<GradeInfo> { return { dpi: 150, temGrade: true }; }
   private data: DemoData;
   private tokenCbs: Array<() => void> = [];
   private combateCbs: Array<(c: EstadoCombate) => void> = [];
+  private chatCbs: Array<(c: EventoChat[]) => void> = [];
 
   constructor() {
     try {
@@ -176,8 +212,13 @@ class DemoStore implements Store {
     this.combateCbs.push(cb);
   }
 
-  async anunciarRolagem(_texto: string): Promise<void> {
-    /* demo: sem sala, o log local já registra */
+  async getChat(): Promise<EventoChat[]> { return structuredClone(this.data.chat ?? []); }
+  onChatChange(cb: (chat: EventoChat[]) => void): void { this.chatCbs.push(cb); }
+  async anunciarRolagem(texto: string, tipo = "rolagem"): Promise<void> {
+    const evento: EventoChat = { id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`, quando: Date.now(), tipo, texto, autor: "demo" };
+    this.data.chat = [...(this.data.chat ?? []), evento].slice(-CHAT_TETO);
+    this.persist();
+    this.chatCbs.forEach((cb) => cb(structuredClone(this.data.chat!)));
   }
 
   onRolagemRemota(_cb: (m: MensagemRolagem) => void): void {

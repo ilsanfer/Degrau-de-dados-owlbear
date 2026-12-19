@@ -1,288 +1,234 @@
 import OBR from "@owlbear-rodeo/sdk";
 import "./style.css";
-import {
-  ROTULO_GRAU,
-  aplicarFolego,
-  dadosDoDegrau,
-  deteriorarRiqueza,
-  modificador,
-  rolarDado,
-  rolarDano,
-  rolarTeste,
-} from "./logic";
-import {
-  ATRIBUTOS,
-  CONDICOES,
-  DADO_BLOQUEIO,
-  Atributo,
-  Combatente,
-  EstadoCombate,
-  Ficha,
-  Grupo,
-  combatePadrao,
-  fichaInvocado,
-  fichaPadrao,
-} from "./model";
-import { MensagemRolagem, Store, TokenInfo, criarStore } from "./store";
+import { ROTULO_GRAU, aplicarFolego, dadosDoDegrau, deteriorarRiqueza, modificador, rolarDado, rolarDano, rolarTeste } from "./logic";
+import { ATRIBUTOS, Atributo, Combatente, Equipamento, EstadoCombate, Ficha, Grupo, Talento, combatePadrao, dadoBloqueioAtual, equipamentoDoKit, fichaInvocado, novoId, talentoVazio } from "./model";
+import { ACOES, ANCESTRALIDADES, CATEGORIAS, CategoriaAmeaca, KITS, MODULOS_ARMA, MODULOS_ARMADURA, MODULOS_ESCUDO, ORIGENS, PROFISSOES, REGRAS, pvPmMaximos } from "./config";
+import { RascunhoCriacao, construirFicha, rascunhoPadrao, validarCriacao } from "./criacao";
+import { GradeInfo, MensagemRolagem, Store, TokenInfo, criarStore } from "./store";
+import { aplicarFolegoMax, encerrarTurnoEstado, gastarMovimento, opcaoDentroDoAlcance, paParMaximos, viaveis } from "./combate-logic";
+import { CONDICOES_CFG } from "./config";
+import { AcaoPendente, EventoChat } from "./model";
+import { aplicarSangramento, bloqueiosGratuitos, dadoBloqueio, dadoDanoDoTalento, raioAreaQuadrados, resolverAtaque, Defesa } from "./resolucao";
 
-// v0.2 — ficha única estilo VTT: clicável + editável no mesmo lugar.
-// Modelo de dados, metadata keys, broadcast e regras inalterados.
+// v0.3 etapa 1 — dados + ficha: criação guiada, equipamentos/talentos estruturados,
+// ficha limpa (só editável), cicatrizes só do mestre. Token/combate completo: etapas 2–3.
 
 const params = new URLSearchParams(location.search);
 const store: Store = criarStore();
-
 let tokens: TokenInfo[] = [];
 let selecionadoId: string | null = params.get("token");
 let combate: EstadoCombate = combatePadrao();
 let log: MensagemRolagem[] = [];
-
-// estado de UI
+let chat: EventoChat[] = [];
+let ehGM = false;
 let atrAberto: Atributo | null = null;
 const degraus: Record<Atributo, number> = { FOR: 0, DES: 0, INT: 0, VON: 0 };
 let cdTeste = 10;
 let ultimoResultado: { atr: Atributo; texto: string; grau: string } | null = null;
-let talentoAberto: number | null = null;
-let editandoTalentos = false;
+let talentoAberto: string | null = null;
+let equipAberto: string | null = null;
 let referenciaAberta = false;
 let aviso = "";
-let danoFaces = 6;
-let danoArea = false;
+let rascunho: RascunhoCriacao | null = null;
+let rascunhoTokenId: string | null = null;
+let errosCriacao: Record<string, string> = {};
+// etapa 2: abas + menu contextual do token
+const menuTokenId = params.get("menu");
+const reacaoTokenId = params.get("reacao");
+let abaAtual: "ficha" | "iniciativa" | "chat" | "bastidores" = params.get("aba") === "iniciativa" ? "iniciativa" : "ficha";
+let menuCategoria: string | null = null;
+let grade: GradeInfo = { dpi: 150, temGrade: true };
+let movendo = false;
 
 const app = document.getElementById("app")!;
-
 const ICO_DADO = `<svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="4"/><circle cx="8.5" cy="8.5" r="1.4" fill="currentColor" stroke="none"/><circle cx="15.5" cy="8.5" r="1.4" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.4" fill="currentColor" stroke="none"/><circle cx="8.5" cy="15.5" r="1.4" fill="currentColor" stroke="none"/><circle cx="15.5" cy="15.5" r="1.4" fill="currentColor" stroke="none"/></svg>`;
 const ICO_LIVRO = `<svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20V4a2 2 0 0 0-2-2H6.5A2.5 2.5 0 0 0 4 4.5v15z"/><path d="M4 19.5A2.5 2.5 0 0 0 6.5 22H20v-5"/></svg>`;
 const ICO_ESPADAS = `<svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M4 4l11 11M20 4L9 15M4 4v4M4 4h4M20 4v4M20 4h-4M14 14l4 4M10 14l-4 4"/></svg>`;
 
 function esc(s: unknown): string {
-  return String(s ?? "")
-    .replaceAll("&", "&amp;")
-    .replaceAll("<", "&lt;")
-    .replaceAll(">", "&gt;")
-    .replaceAll('"', "&quot;");
+  return String(s ?? "").replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;");
 }
-
-function selecionado(): TokenInfo | null {
-  return tokens.find((t) => t.id === selecionadoId) ?? tokens[0] ?? null;
-}
-
-function fmtMod(m: number): string {
-  return m >= 0 ? `+${m}` : `${m}`;
-}
-
+function selecionado(): TokenInfo | null { return tokens.find((t) => t.id === selecionadoId) ?? tokens[0] ?? null; }
+function fmtMod(m: number): string { return m >= 0 ? `+${m}` : `${m}`; }
 async function recarregar() {
   tokens = await store.listarTokens().catch(() => []);
   if (!selecionadoId && tokens.length) selecionadoId = tokens[0].id;
   render();
 }
-
 async function salvarFichaAtual(mut: (f: Ficha) => void) {
-  const t = selecionado();
-  if (!t?.ficha) return;
-  const f = structuredClone(t.ficha);
-  mut(f);
-  t.ficha = f;
-  await store.salvarFicha(t.id, f);
-  render();
+  const t = selecionado(); if (!t?.ficha) return;
+  const f = structuredClone(t.ficha); mut(f); t.ficha = f;
+  await store.salvarFicha(t.id, f); render();
 }
-
 function registrarLog(texto: string, autor?: string) {
   log.unshift({ id: `${Date.now()}-${Math.random()}`, texto, autor, quando: Date.now() });
   log = log.slice(0, 30);
 }
-
-async function anunciar(texto: string) {
+async function anunciar(texto: string, tipo = "rolagem") {
   registrarLog(texto, store.demo ? "demo" : undefined);
-  await store.anunciarRolagem(texto).catch(() => undefined);
+  await store.anunciarRolagem(texto, tipo).catch(() => undefined);
+  chat = await store.getChat().catch(() => chat);
   render();
 }
-
-// ---------------- Talentos: custo embutido no texto ----------------
-
-function custoTalento(texto: string): { pm: number; pa: number; par: number } {
-  const pm = texto.match(/(\d+)\s*PM\b/i);
-  const par = texto.match(/(\d+)\s*PAr\b/);
-  const pa = texto.match(/(\d+)\s*PA(?!r)\b/);
-  return {
-    pm: pm ? Number(pm[1]) : 0,
-    pa: pa ? Number(pa[1]) : 0,
-    par: par ? Number(par[1]) : 0,
-  };
-}
-
-function nomeTalento(texto: string): string {
-  const corte = texto.split(/\s+[—–-]\s+/)[0];
-  return corte.replace(/\s*\([^)]*\)\s*$/, "").trim() || texto;
-}
-
-function rotuloCusto(texto: string): string {
-  const c = custoTalento(texto);
+function rotuloCustoTalento(t: Talento): string {
   const partes: string[] = [];
-  if (c.pm) partes.push(`${c.pm} PM`);
-  if (c.pa) partes.push(`${c.pa} PA`);
-  if (c.par) partes.push(`${c.par} PAr`);
-  return partes.length ? partes.join(" · ") : /passiv/i.test(texto) ? "passivo" : "sem custo";
+  if (t.custoPm) partes.push(`${t.custoPm} PM${t.escalavel ? " +*" : ""}`);
+  if (t.custoPa) partes.push(`${t.custoPa} PA`);
+  if (t.custoPar) partes.push(`${t.custoPar} PAr`);
+  return partes.length ? partes.join(" · ") : "passivo";
 }
-
-// ---------------- Render ----------------
+function opcoes(lista: string[], atual: string, vazio = "— escolher —"): string {
+  return `<option value="">${vazio}</option>` + lista.map((x) => `<option ${x === atual ? "selected" : ""}>${esc(x)}</option>`).join("");
+}
+function erro(campo: string): string { return errosCriacao[campo] ? `<p class="erro">${esc(errosCriacao[campo])}</p>` : ""; }
 
 function render() {
   const t = selecionado();
+  if (reacaoTokenId) { app.innerHTML = viewReacao(); bind(); return; }
+  if (menuTokenId) { app.innerHTML = viewMenuToken(); bind(); return; }
   app.innerHTML = `
-    <header>
+    <header class="topo">
       <div class="topo-linha">
-        <div>
-          <div class="titulo">Degraus de Dados</div>
-          <div class="sub">Beta v1.6 ${store.demo ? "· <b>modo demo</b> (fora do Owlbear, dados locais)" : "· Owlbear Rodeo"}</div>
-        </div>
+        <h1 class="titulo">Degraus de Dados</h1>
         <button class="botao-icone" data-acao="abrir-referencia" title="Referência rápida v1.6">${ICO_LIVRO}<span>Referência</span></button>
       </div>
-      <label class="campo">Personagem
+      ${store.demo ? `<p class="nota demo">Modo demo (fora do Owlbear)${ehGM ? ` · <span class="selo-chefe">GM</span>` : ""}</p>` : ehGM ? `<p class="nota"><span class="selo-chefe">Mestre</span></p>` : ""}
+      <label class="campo"><span>Personagem</span>
         <select id="sel-token">
-          ${tokens.map((x) => `<option value="${esc(x.id)}" ${t?.id === x.id ? "selected" : ""}>${esc(x.ficha?.nome ?? x.nome)}${x.ficha ? "" : " (sem ficha)"}</option>`).join("")}
+          ${tokens.length ? tokens.map((x) => `<option value="${esc(x.id)}" ${t?.id === x.id ? "selected" : ""}>${esc(x.ficha?.nome ?? x.nome)}${x.ficha ? "" : " (sem ficha)"}</option>`).join("") : `<option>Nenhum token na cena</option>`}
         </select>
       </label>
     </header>
-    <main>
-      ${t?.ficha ? viewFicha(t) : semFicha(t)}
-      ${viewCombate(t)}
-    </main>
+    <nav class="abas">
+      <button data-acao="aba" data-valor="ficha" class="${abaAtual === "ficha" ? "ativa" : ""}">Ficha</button>
+      <button data-acao="aba" data-valor="iniciativa" class="${abaAtual === "iniciativa" ? "ativa" : ""}">Iniciativa${combate.ativo ? ` · R${combate.rodada}` : ""}</button>
+      <button data-acao="aba" data-valor="chat" class="${abaAtual === "chat" ? "ativa" : ""}">Chat</button>
+      <button data-acao="aba" data-valor="bastidores" class="${abaAtual === "bastidores" ? "ativa" : ""}">Bastidores</button>
+    </nav>
+    ${aviso ? `<p class="aviso">${esc(aviso)}</p>` : ""}
+    ${abaAtual === "iniciativa" ? viewCombate(t)
+      : abaAtual === "chat" ? viewChat()
+      : abaAtual === "bastidores" ? viewBastidores()
+      : !t ? `<section class="cartao"><p class="vazio">Nenhum token de personagem na cena. Arraste um token para o mapa.</p></section>`
+      : !t.ficha ? viewCriacao(t)
+      : viewFicha(t)}
     ${referenciaAberta ? viewReferencia() : ""}`;
   bind();
 }
 
-function semFicha(t: TokenInfo | null): string {
-  if (!t)
-    return `<p class="vazio">Nenhum token na camada <b>CHARACTER</b> da cena. Arraste um token para o mapa e ele aparece aqui.</p>`;
-  return `<section class="cartao">
-    <p><b>${esc(t.nome)}</b> ainda não tem ficha Degraus de Dados.</p>
+// ---------------- Criação guiada ----------------
+function viewCriacao(t: TokenInfo): string {
+  if (!rascunho || rascunhoTokenId !== t.id) { rascunho = rascunhoPadrao(t.nome); rascunhoTokenId = t.id; errosCriacao = {}; }
+  const r = rascunho;
+  const anc = ANCESTRALIDADES.find((a) => a.nome === r.ancestralidade);
+  const max = pvPmMaximos(r.atributos, r.nivel, r.tipo === "ameaca" ? r.categoria : undefined);
+  const soma = ATRIBUTOS.reduce((s, a) => s + r.atributos[a], 0);
+  return `<section class="cartao criacao">
+    <h3>Criar ficha — ${esc(t.nome)}</h3>
     <div class="linha">
-      <button class="primario" data-acao="criar-ficha">Criar ficha (N1 padrão)</button>
-      <button data-acao="criar-invocado">Preset: O Invocado</button>
+      <button data-acao="criacao-tipo" data-valor="personagem" class="${r.tipo === "personagem" ? "primario" : ""}">Personagem</button>
+      <button data-acao="criacao-tipo" data-valor="ameaca" class="${r.tipo === "ameaca" ? "primario" : ""}">Ameaça</button>
+      ${r.tipo === "ameaca" ? `<select data-criacao="categoria">${(Object.keys(CATEGORIAS) as CategoriaAmeaca[]).map((c) => `<option value="${c}" ${r.categoria === c ? "selected" : ""}>${CATEGORIAS[c].nome} (${CATEGORIAS[c].custoP === "total" ? "total P" : CATEGORIAS[c].custoP + "P"})</option>`).join("")}</select>` : ""}
     </div>
+    ${r.tipo === "ameaca" ? `<p class="nota">${esc(CATEGORIAS[r.categoria].nota)} · ${CATEGORIAS[r.categoria].pa} PA + ${CATEGORIAS[r.categoria].par} PAr</p>` : ""}
+    <label class="campo"><span>Nome</span><input data-criacao="nome" value="${esc(r.nome)}"></label>${erro("nome")}
+    <div class="grade">
+      <label class="campo"><span>Ancestralidade</span><select data-criacao="ancestralidade">${ANCESTRALIDADES.map((a) => `<option ${a.nome === r.ancestralidade ? "selected" : ""}>${a.nome}</option>`).join("")}</select></label>
+      <label class="campo"><span>Nível</span><input type="number" min="1" max="12" data-criacao="nivel" value="${r.nivel}"></label>
+    </div>${erro("ancestralidade")}${erro("nivel")}
+    ${anc?.restrito ? `<p class="nota">${anc.nome}: ${anc.restrito} restrito (sem bônus). +1 ponto livre nos outros.</p>` : `<p class="nota">Humano: sem restrição e sem talento de ancestralidade.</p>`}
+    <h4>Atributos <span class="nota">(${soma}/${REGRAS.somaAtributosCriacao} pontos)</span></h4>
+    <div class="grade atributos-criacao">
+      ${ATRIBUTOS.map((a) => `<label class="campo"><span>${a}${anc?.restrito === a ? " (restrito)" : ""}</span>
+        <input type="number" min="9" max="12" data-criacao-atr="${a}" value="${r.atributos[a]}"></label>${erro(`atr-${a}`)}`).join("")}
+    </div>${erro("atributos")}
+    <p class="nota">PV ${max.pv} · PM ${max.pm} (calculados)</p>
+    <div class="grade">
+      <label class="campo"><span>Origem</span><select data-criacao="origem">${opcoes(ORIGENS, r.origem)}</select></label>
+      <label class="campo"><span>Profissão</span><select data-criacao="profissao">${opcoes(PROFISSOES, r.profissao)}</select></label>
+    </div>${erro("origem")}${erro("profissao")}
+    <h4>Talentos iniciais</h4>
+    ${r.talentos.map((tal, i) => `<div class="talento-form">
+      <label class="campo"><span>${i === 0 ? "Talento de ancestralidade" : "Talento geral"}</span>
+      <input data-criacao-talento="${i}" data-sub="nome" value="${esc(tal.nome)}" placeholder="Nome do talento"></label>${erro(`talento-${i}`)}
+      <div class="grade">
+        <label class="campo"><span>Custo PM</span><input type="number" min="0" max="5" data-criacao-talento="${i}" data-sub="custoPm" value="${tal.custoPm}"></label>
+        <label class="campo"><span>Ação</span><select data-criacao-talento="${i}" data-sub="acao"><option value="">— nenhuma/passivo —</option>${ACOES.map((a) => `<option ${a.nome === tal.acao ? "selected" : ""}>${a.nome}</option>`).join("")}</select></label>
+      </div>${erro(`talento-${i}-pm`)}
+    </div>`).join("")}
+    <label class="campo"><span>Kit inicial</span><select data-criacao="kitId">${KITS.map((k) => `<option value="${k.id}" ${r.kitId === k.id ? "selected" : ""}>${esc(k.nome)}</option>`).join("")}</select></label>${erro("kit")}
+    <button class="primario grande" data-acao="criar-ficha-guiada">Criar ficha</button>
+    <button data-acao="criar-invocado">Preset: O Invocado</button>
   </section>`;
 }
 
-function barra(rotulo: string, campo: string, atual: number, max: number, classe: string, maxEditavel?: string): string {
+// ---------------- Ficha de jogo (limpa: só editável) ----------------
+function barra(rotulo: string, campo: string, atual: number, max: number, classe: string): string {
   const pct = max > 0 ? Math.max(0, Math.min(100, (atual / max) * 100)) : 0;
   return `<div class="recurso">
     <span class="recurso-rotulo">${rotulo}</span>
-    <button class="mini" data-acao="res" data-campo="${campo}" data-delta="-1" title="−1">−</button>
+    <button class="mini" data-acao="res" data-campo="${campo}.atual" data-delta="-1">−</button>
     <div class="barra ${classe}"><div class="barra-fill" style="width:${pct}%"></div>
       <span class="barra-texto">${atual}/${max}</span></div>
-    <button class="mini" data-acao="res" data-campo="${campo}" data-delta="1" title="+1">+</button>
-    ${maxEditavel ? `<input class="max-input" type="number" data-campo="${maxEditavel}" value="${max}" min="0" max="999" title="Máximo">` : ""}
+    <button class="mini" data-acao="res" data-campo="${campo}.atual" data-delta="1">+</button>
+    <input class="max-input" type="number" title="Máximo" data-campo="${campo}.max" value="${max}">
   </div>`;
 }
 
 function viewFicha(t: TokenInfo): string {
   const f = t.ficha!;
-  const num = (campo: string, valor: number, min: number, max: number) =>
-    `<input type="number" data-campo="${campo}" value="${valor}" min="${min}" max="${max}">`;
-  const txt = (campo: string, valor: string, ph = "") =>
-    `<input type="text" data-campo="${campo}" value="${esc(valor)}" placeholder="${ph}">`;
   return `
-  <section class="cartao identidade">
-    <input class="nome-personagem" type="text" data-campo="nome" value="${esc(f.nome)}" placeholder="Nome do personagem">
-    <div class="grade3">
-      <label class="campo">Ancestralidade ${txt("ancestralidade", f.ancestralidade)}</label>
-      <label class="campo">Origem ${txt("origem", f.origem)}</label>
-      <label class="campo">Profissão ${txt("profissao", f.profissao)}</label>
-    </div>
-    <div class="grade3">
-      <label class="campo">Nível ${num("nivel", f.nivel, 1, 12)}</label>
-      <label class="campo">XP ${num("xp", f.xp, 0, 10)}</label>
-      <label class="campo">Riqueza ${num("riqueza", f.riqueza, 1, 5)}</label>
-    </div>
-  </section>
-
   <section class="cartao">
-    ${barra("PV", "pv.atual", f.pv.atual, f.pv.max, "pv", "pv.max")}
-    ${barra("PM", "pm.atual", f.pm.atual, f.pm.max, "pm", "pm.max")}
-    ${barra("PA", "pa", f.pa, 2, "pa")}
-    ${barra("PAr", "par", f.par, 1, "par")}
-    ${barra("Dívida", "divida", f.divida, 3, "divida")}
-    ${barra("Cicatrizes", "cicatrizes", f.cicatrizes, 3, "cicatriz")}
-    ${barra("Sangrando", "sangrando", f.sangrando, 10, "sangue")}
-    <button class="largo" data-acao="folego">Fôlego de Combate (restaurar PA/PAr − Dívida)</button>
-  </section>
-
-  <section class="cartao">
-    <h3>Atributos <span class="nota">— clique para rolar</span></h3>
-    <div class="atributos-grade">
-      ${ATRIBUTOS.map((a) => cartaoAtributo(f, a)).join("")}
+    <input class="nome-personagem" data-campo="nome" value="${esc(f.nome)}" aria-label="Nome">
+    <p class="nota">${f.tipo === "ameaca" ? `Ameaça · ${CATEGORIAS[f.categoria ?? "comum"].nome}` : "Personagem"} · Nível ${f.nivel} · PA ${f.pa} · PAr ${f.par} <span class="nota">(combate: etapas 2–3)</span></p>
+    <div class="grade">
+      <label class="campo"><span>Ancestralidade</span><input data-campo="ancestralidade" value="${esc(f.ancestralidade)}"></label>
+      <label class="campo"><span>Nível</span><input type="number" min="1" max="12" data-campo="nivel" value="${f.nivel}"></label>
+      <label class="campo"><span>Origem</span><select data-campo="origem">${opcoes(ORIGENS, f.origem)}</select></label>
+      <label class="campo"><span>Profissão</span><select data-campo="profissao">${opcoes(PROFISSOES, f.profissao)}</select></label>
+      <label class="campo"><span>XP</span><input type="number" min="0" data-campo="xp" value="${f.xp}"></label>
+      <label class="campo"><span>Riqueza</span><input type="number" min="1" max="5" data-campo="riqueza" value="${f.riqueza}"></label>
     </div>
-    ${atrAberto ? painelRolagem(f, atrAberto) : ""}
-  </section>
-
-  <section class="cartao">
-    <div class="secao-topo"><h3>Talentos</h3>
-      <button class="mini-texto" data-acao="editar-talentos">${editandoTalentos ? "Concluir edição" : "Editar"}</button></div>
-    ${aviso ? `<p class="aviso">${esc(aviso)}</p>` : ""}
-    ${editandoTalentos ? listaEditavel("talentos", f.talentos, "Novo talento (custo PM/PA/PAr, gatilho, efeito…)") : listaTalentos(f)}
-  </section>
-
-  <section class="cartao">
-    <h3>Defesa &amp; condições</h3>
-    <div class="grade2">
-      <label class="campo">Armadura
-        <select data-campo="armadura">
-          <option value="nenhuma" ${f.armadura === "nenhuma" ? "selected" : ""}>Nenhuma (esquiva livre)</option>
-          <option value="leve" ${f.armadura === "leve" ? "selected" : ""}>Leve (bloqueio d6, esquiva livre)</option>
-          <option value="pesada" ${f.armadura === "pesada" ? "selected" : ""}>Pesada (bloqueio d10, FOR 12+)</option>
-        </select></label>
-      <label class="campo">Escudo
-        <select data-campo="escudo">
-          <option value="nenhum" ${f.escudo === "nenhum" ? "selected" : ""}>Nenhum</option>
-          <option value="leve" ${f.escudo === "leve" ? "selected" : ""}>Leve (1 bloqueio grátis/turno)</option>
-          <option value="pesado" ${f.escudo === "pesado" ? "selected" : ""}>Pesado (2 bloqueios grátis/turno)</option>
-        </select></label>
-    </div>
-    <p class="nota">CD de Esquiva = DES (${f.atributos.DES})${f.armadura === "pesada" ? " · esquiva ativa custa 1 PAr/PA" : " · esquiva livre"}.</p>
-    <div class="selos">
-      ${CONDICOES.map(
-        (c) => `<button class="selo ${f.condicoes.includes(c) ? "ligado" : ""}" data-acao="condicao" data-condicao="${esc(c)}">${esc(c)}</button>`,
-      ).join("")}
-    </div>
-  </section>
-
-  <section class="cartao">
-    <h3>Rolagens rápidas</h3>
+    ${barra("PV", "pv", f.pv.atual, f.pv.max, "pv")}
+    ${barra("PM", "pm", f.pm.atual, f.pm.max, "pm")}
     <div class="linha">
-      <span class="rotulo-rapido">Dano</span>
-      <select id="dano-faces" class="curto">${[4, 6, 8, 10, 12].map((d) => `<option value="${d}" ${danoFaces === d ? "selected" : ""}>d${d}</option>`).join("")}</select>
-      <label class="check"><input type="checkbox" id="dano-area" ${danoArea ? "checked" : ""}> área (sem Piso)</label>
-      <button class="primario" data-acao="rolar-dano">Rolar dano</button>
+      <span>Cicatrizes: <b>${f.cicatrizes}/${REGRAS.cicatrizesMax}</b>${ehGM ? ` <span class="selo-chefe">GM</span>` : ` <span class="nota">(só o mestre altera)</span>`}</span>
+      ${ehGM ? `<button class="mini" data-acao="cicatriz" data-delta="-1">−</button><button class="mini" data-acao="cicatriz" data-delta="1">+</button>` : ""}
+      <button data-acao="rolar-riqueza">Riqueza d${f.dadoRiqueza}</button>
     </div>
-    <div class="linha">
-      <button data-acao="rolar-bloqueio" ${DADO_BLOQUEIO[f.armadura] ? "" : "disabled"}>Bloqueio ${DADO_BLOQUEIO[f.armadura] ? `(d${DADO_BLOQUEIO[f.armadura]})` : "(sem armadura)"}</button>
-      <span class="rotulo-rapido">Riqueza</span>
-      <select data-campo="dadoRiqueza" class="curto">${[8, 6, 4].map((d) => `<option value="${d}" ${f.dadoRiqueza === d ? "selected" : ""}>d${d}</option>`).join("")}</select>
-      <button data-acao="rolar-riqueza">Rolar dado de Riqueza</button>
-    </div>
-    <p class="nota">Piso de Dano (alvo único): resultado abaixo da metade do dado vira a metade. Crítico em ataque: Impacto (maximiza o maior dado) ou Abertura (Exposto).</p>
-    ${log.length ? `<h4>Log de rolagens</h4><ul class="log">${log.map((m) => `<li>${m.autor ? `<b>${esc(m.autor)}:</b> ` : ""}${esc(m.texto)}</li>`).join("")}</ul>` : ""}
   </section>
-
   <section class="cartao">
-    <h3>Inventário</h3>
-    ${listaEditavel("inventario", f.inventario, "Novo item")}
-    <label class="campo">Notas <textarea data-campo="notas" rows="3">${esc(f.notas)}</textarea></label>
+    <h3>Atributos</h3>
+    <div class="atributos-grade">${ATRIBUTOS.map((a) => cartaoAtributo(f, a)).join("")}</div>
+    ${atrAberto ? painelRolagem(f, atrAberto) : `<p class="nota">Clique num atributo para rolar o teste na escada.</p>`}
+  </section>
+  <section class="cartao">
+    <div class="secao-topo"><h3>Talentos</h3><button class="mini-texto" data-acao="add-talento">+ Talento</button></div>
+    ${f.talentos.length ? f.talentos.map((tal) => viewTalento(f, tal)).join("") : `<p class="vazio">Nenhum talento.</p>`}
+  </section>
+  <section class="cartao">
+    <div class="secao-topo"><h3>Equipamentos</h3>
+      <span><button class="mini-texto" data-acao="add-equip" data-kind="arma">+ Arma</button>
+      <button class="mini-texto" data-acao="add-equip" data-kind="defesa">+ Defesa</button>
+      <button class="mini-texto" data-acao="add-equip" data-kind="item">+ Item</button></span></div>
+    <p class="nota">Esquiva CD = DES ${f.atributos.DES} · Bloqueio ${dadoBloqueioAtual(f) ? `d${dadoBloqueioAtual(f)}` : "—"}</p>
+    ${f.equipamentos.length ? f.equipamentos.map((e) => viewEquipamento(f, e)).join("") : `<p class="vazio">Nenhum equipamento.</p>`}
+  </section>
+  <section class="cartao">
+    <h3>Notas</h3>
+    <textarea data-campo="notas" rows="3">${esc(f.notas)}</textarea>
   </section>`;
 }
 
 function cartaoAtributo(f: Ficha, a: Atributo): string {
-  const valor = f.atributos[a];
-  const aberto = atrAberto === a;
-  return `<div class="atributo ${aberto ? "aberto" : ""}">
+  const v = f.atributos[a];
+  return `<div class="atributo ${atrAberto === a ? "aberto" : ""}">
     <button class="atributo-rolar" data-acao="abrir-atributo" data-atr="${a}" title="Rolar teste de ${a}">
-      <span class="atributo-nome">${a}</span>
-      <span class="atributo-mod">${fmtMod(modificador(valor))}</span>
-      ${ICO_DADO}
+      <span class="atributo-nome">${a}</span><span class="atributo-mod">${fmtMod(modificador(v))}</span>${ICO_DADO}
     </button>
     <div class="atributo-rodape">
-      <input class="atributo-valor" type="number" data-campo="atributos.${a}" value="${valor}" min="9" max="14" title="Valor do atributo">
-      <span class="nota">CD ${valor}</span>
+      <input class="atributo-valor" type="number" min="1" max="14" data-campo="atributos.${a}" value="${v}" aria-label="Valor de ${a}">
+      <span class="nota">CD ${v}</span>
     </div>
   </div>`;
 }
@@ -290,71 +236,114 @@ function cartaoAtributo(f: Ficha, a: Atributo): string {
 function painelRolagem(f: Ficha, a: Atributo): string {
   const d = degraus[a];
   const { rotulo } = dadosDoDegrau(d);
-  const rotuloDegrau = d === 0 ? "Base" : d > 0 ? `+${d} Vantagem` : `${d} Desvantagem`;
-  const r = ultimoResultado?.atr === a ? ultimoResultado : null;
+  const res = ultimoResultado?.atr === a ? ultimoResultado : null;
   return `<div class="painel-rolagem">
-    <div class="linha painel-topo">
-      <b>Teste de ${a}</b>
-      <span class="nota">${f.atributos[a]} (${fmtMod(modificador(f.atributos[a]))}) · CD passiva ${f.atributos[a]}</span>
-      <button class="mini" data-acao="fechar-atributo" title="Fechar">✕</button>
-    </div>
-    <div class="linha">
+    <div class="painel-topo"><b>Teste de ${a}</b><span class="nota">${f.atributos[a]} (${fmtMod(modificador(f.atributos[a]))}) · CD passiva ${f.atributos[a]}</span>
+      <button class="mini" data-acao="fechar-atributo">✕</button></div>
+    <div class="linha degrau">
       <button data-acao="degrau" data-atr="${a}" data-delta="-1" title="Desvantagem">−</button>
-      <span class="degrau">${rotuloDegrau} · <b>${rotulo}</b></span>
+      <div class="escada-mini">${[-4,-3,-2,-1,0,1,2,3,4].map((x) => `<button class="degrau-ponto ${x === d ? "ativo" : ""}" data-acao="degrau-exato" data-atr="${a}" data-valor="${x}" title="${dadosDoDegrau(x).rotulo}">${x > 0 ? `+${x}` : x}</button>`).join("")}</div>
       <button data-acao="degrau" data-atr="${a}" data-delta="1" title="Vantagem">+</button>
     </div>
-    <div class="escada-mini">${[-4, -3, -2, -1, 0, 1, 2, 3, 4]
-      .map((x) => `<button class="degrau-ponto ${x === d ? "ativo" : ""}" data-acao="degrau-exato" data-atr="${a}" data-valor="${x}" title="${x === 0 ? "Base" : x > 0 ? `+${x}` : x} · ${dadosDoDegrau(x).rotulo}">${x > 0 ? `+${x}` : x}</button>`)
-      .join("")}</div>
     <div class="linha">
-      <label class="campo-inline">CD <input type="number" id="cd-teste" value="${cdTeste}" min="1" max="30"></label>
+      <label class="campo-inline">CD <input id="cd-teste" type="number" value="${cdTeste}"></label>
       <button class="primario grande" data-acao="rolar-teste" data-atr="${a}">${ICO_DADO} Rolar ${a} (${rotulo}${fmtMod(modificador(f.atributos[a]))})</button>
     </div>
-    ${r ? `<div class="resultado grau-${esc(r.grau)}">${esc(r.texto)}</div>` : ""}
-    <p class="nota">Repetir ação com teste no mesmo turno: −1 degrau. Vantagens e desvantagens se anulam (piso 2d4, teto 2d12).</p>
+    ${res ? `<p class="resultado grau-${res.grau}">${esc(res.texto)}</p>` : ""}
   </div>`;
 }
 
-function listaTalentos(f: Ficha): string {
-  if (!f.talentos.length) return `<p class="vazio">Nenhum talento. Use “Editar” para adicionar.</p>`;
-  return `<div class="talentos">${f.talentos
-    .map((texto, idx) => {
-      const aberto = talentoAberto === idx;
-      const custo = custoTalento(texto);
-      const semSaldo = f.pm.atual < custo.pm || f.pa < custo.pa || f.par < custo.par;
-      const temCusto = custo.pm + custo.pa + custo.par > 0;
-      return `<div class="talento ${aberto ? "aberto" : ""}">
-        <button class="talento-topo" data-acao="abrir-talento" data-idx="${idx}">
-          <span class="talento-nome">${esc(nomeTalento(texto))}</span>
-          <span class="talento-custo">${esc(rotuloCusto(texto))}</span>
-        </button>
-        ${aberto ? `<div class="talento-detalhe">
-          <p>${esc(texto)}</p>
-          ${temCusto
-            ? `<button class="primario" data-acao="usar-talento" data-idx="${idx}" ${semSaldo ? "disabled" : ""}>Usar (${esc(rotuloCusto(texto))})</button>
-               ${semSaldo ? `<span class="nota"> saldo insuficiente (PM ${f.pm.atual} · PA ${f.pa} · PAr ${f.par})</span>` : ""}`
-            : `<span class="nota">Talento passivo/sem custo — sempre ativo.</span>`}
+function viewTalento(f: Ficha, tal: Talento): string {
+  const aberto = talentoAberto === tal.id;
+  const semSaldo = f.pm.atual < tal.custoPm || f.pa < tal.custoPa || f.par < tal.custoPar;
+  return `<div class="talento">
+    <button class="talento-topo" data-acao="abrir-talento" data-id="${tal.id}">
+      <span class="talento-nome">${esc(tal.nome || "(sem nome)")}</span>
+      <span class="talento-custo">${esc(rotuloCustoTalento(tal))}</span>
+    </button>
+    ${aberto ? `<div class="talento-detalhe">
+      ${tal.gatilho ? `<p><b>Gatilho:</b> ${esc(tal.gatilho)}</p>` : ""}
+      ${tal.acao ? `<p><b>Ação:</b> ${esc(tal.acao)}</p>` : ""}
+      ${tal.teste ? `<p><b>Teste do alvo:</b> ${tal.teste}</p>` : ""}
+      ${tal.alcance ? `<p><b>Alcance/área:</b> ${esc(tal.alcance)}</p>` : ""}
+      ${tal.efeito ? `<p>${esc(tal.efeito)}</p>` : ""}
+      ${tal.contrapartida ? `<p class="nota"><b>Contrapartida:</b> ${esc(tal.contrapartida)}</p>` : ""}
+      <div class="linha">
+        <button class="primario" data-acao="usar-talento" data-id="${tal.id}" ${semSaldo ? "disabled" : ""}>Usar (${esc(rotuloCustoTalento(tal))})</button>
+        <button data-acao="remover-talento" data-id="${tal.id}">Remover</button>
+      </div>
+      ${semSaldo ? `<p class="nota">Saldo insuficiente (PM ${f.pm.atual} · PA ${f.pa} · PAr ${f.par}).</p>` : ""}
+      <details><summary>Editar talento</summary>
+        <label class="campo"><span>Nome</span><input data-talento="${tal.id}" data-sub="nome" value="${esc(tal.nome)}"></label>
+        <label class="campo"><span>Gatilho / momento</span><input data-talento="${tal.id}" data-sub="gatilho" value="${esc(tal.gatilho)}" placeholder="Quando atacar..."></label>
+        <div class="grade">
+          <label class="campo"><span>Ação</span><select data-talento="${tal.id}" data-sub="acao"><option value="">— nenhuma/passivo —</option>${ACOES.map((a) => `<option ${a.nome === tal.acao ? "selected" : ""}>${a.nome}</option>`).join("")}</select></label>
+          <label class="campo"><span>Teste do alvo</span><select data-talento="${tal.id}" data-sub="teste"><option value="">— sem teste —</option>${ATRIBUTOS.map((a) => `<option ${a === tal.teste ? "selected" : ""}>${a}</option>`).join("")}</select></label>
+          <label class="campo"><span>Custo PM</span><input type="number" min="0" max="5" data-talento="${tal.id}" data-sub="custoPm" value="${tal.custoPm}"></label>
+          <label class="campo"><span>Custo PA</span><input type="number" min="0" max="3" data-talento="${tal.id}" data-sub="custoPa" value="${tal.custoPa}"></label>
+          <label class="campo"><span>Custo PAr</span><input type="number" min="0" max="1" data-talento="${tal.id}" data-sub="custoPar" value="${tal.custoPar}"></label>
+          <label class="campo"><span>Alcance/área</span><input data-talento="${tal.id}" data-sub="alcance" value="${esc(tal.alcance)}" placeholder="Curto (6q), Área 3q..."></label>
+        </div>
+        <label class="check"><input type="checkbox" data-talento="${tal.id}" data-sub="escalavel" ${tal.escalavel ? "checked" : ""}> Escalável (PM +*, teto ${REGRAS.tetoPmTalento})</label>
+        <label class="campo"><span>Efeito</span><textarea data-talento="${tal.id}" data-sub="efeito" rows="2">${esc(tal.efeito)}</textarea></label>
+        <label class="campo"><span>Contrapartida</span><input data-talento="${tal.id}" data-sub="contrapartida" value="${esc(tal.contrapartida)}"></label>
+      </details>
+    </div>` : ""}
+  </div>`;
+}
+
+function catalogoModulos(e: Equipamento) {
+  if (e.kind === "arma") return MODULOS_ARMA;
+  if (e.tipoDefesa?.startsWith("escudo")) return MODULOS_ESCUDO;
+  return MODULOS_ARMADURA;
+}
+
+function viewEquipamento(f: Ficha, e: Equipamento): string {
+  const aberto = equipAberto === e.id;
+  const resumo = e.kind === "arma" ? `${e.tipoArma} · dano 1d${e.dadoDano} · ${esc(e.alcance ?? "")}`
+    : e.kind === "defesa" ? `${e.tipoDefesa}${e.dadoBloqueio ? ` · bloqueio d${e.dadoBloqueio}` : " · bloqueios grátis"}`
+    : `×${e.quantidade ?? 1}`;
+  return `<div class="talento">
+    <button class="talento-topo" data-acao="abrir-equip" data-id="${e.id}">
+      <span class="talento-nome">${e.equipado ? "◆ " : ""}${esc(e.nome)}</span>
+      <span class="talento-custo">${esc(resumo)}</span>
+    </button>
+    ${aberto ? `<div class="talento-detalhe">
+      <div class="linha">
+        <button data-acao="equipar" data-id="${e.id}">${e.equipado ? "Desequipar" : "Equipar"}</button>
+        ${e.kind === "arma" ? `<button class="primario" data-acao="rolar-dano-equip" data-id="${e.id}">Rolar dano 1d${e.dadoDano}</button>` : ""}
+        ${e.kind === "defesa" && e.dadoBloqueio ? `<button class="primario" data-acao="rolar-bloqueio-equip" data-id="${e.id}">Rolar bloqueio d${e.dadoBloqueio}</button>` : ""}
+        <button data-acao="remover-equip" data-id="${e.id}">Remover</button>
+      </div>
+      ${e.modulos.length ? `<p>${e.modulos.map((m, i) => `<span class="selo ligado" title="${esc(m.efeito)}">${esc(m.nome)} <button class="mini" data-acao="remover-modulo" data-id="${e.id}" data-idx="${i}">✕</button></span>`).join(" ")}</p>` : ""}
+      <details><summary>Editar equipamento</summary>
+        <label class="campo"><span>Nome</span><input data-equip="${e.id}" data-sub="nome" value="${esc(e.nome)}"></label>
+        ${e.kind === "arma" ? `<div class="grade">
+          <label class="campo"><span>Tipo</span><select data-equip="${e.id}" data-sub="tipoArma">${["leve","pesada","desarmado"].map((x) => `<option ${x === e.tipoArma ? "selected" : ""}>${x}</option>`).join("")}</select></label>
+          <label class="campo"><span>Atributo</span><select data-equip="${e.id}" data-sub="atributo">${ATRIBUTOS.map((a) => `<option ${a === e.atributo ? "selected" : ""}>${a}</option>`).join("")}</select></label>
+          <label class="campo"><span>Dado de dano (faces)</span><input type="number" min="2" max="20" data-equip="${e.id}" data-sub="dadoDano" value="${e.dadoDano}"></label>
+          <label class="campo"><span>Alcance</span><input data-equip="${e.id}" data-sub="alcance" value="${esc(e.alcance ?? "")}"></label>
+          <label class="campo"><span>Empunhadura</span><input data-equip="${e.id}" data-sub="empunhadura" value="${esc(e.empunhadura ?? "")}"></label>
         </div>` : ""}
-      </div>`;
-    })
-    .join("")}</div>`;
-}
-
-function listaEditavel(campo: string, itens: string[], ph: string): string {
-  return `<ul class="lista">
-    ${itens.map((i, idx) => `<li><span>${esc(i)}</span><button data-acao="remover-item" data-campo="${campo}" data-idx="${idx}" title="Remover">✕</button></li>`).join("")}
-  </ul>
-  <div class="linha">
-    <input type="text" id="novo-${campo}" placeholder="${ph}">
-    <button data-acao="add-item" data-campo="${campo}">Adicionar</button>
+        ${e.kind === "defesa" ? `<div class="grade">
+          <label class="campo"><span>Tipo</span><select data-equip="${e.id}" data-sub="tipoDefesa">${["armadura-leve","armadura-pesada","escudo-leve","escudo-pesado"].map((x) => `<option ${x === e.tipoDefesa ? "selected" : ""}>${x}</option>`).join("")}</select></label>
+          <label class="campo"><span>Dado de bloqueio (faces, 0 = usa armadura)</span><input type="number" min="0" max="20" data-equip="${e.id}" data-sub="dadoBloqueio" value="${e.dadoBloqueio ?? 0}"></label>
+        </div>` : ""}
+        ${e.kind === "item" ? `<div class="grade">
+          <label class="campo"><span>Quantidade</span><input type="number" min="0" data-equip="${e.id}" data-sub="quantidade" value="${e.quantidade ?? 1}"></label>
+          <label class="campo"><span>Descrição</span><input data-equip="${e.id}" data-sub="descricao" value="${esc(e.descricao ?? "")}"></label>
+        </div>` : ""}
+        ${e.kind !== "item" ? `<label class="campo"><span>Adicionar módulo do catálogo</span>
+          <select data-modulo-catalogo="${e.id}"><option value="">— escolher —</option>
+          ${catalogoModulos(e).filter((m) => !e.modulos.some((x) => x.nome === m.nome)).map((m) => `<option value="${esc(m.nome)}">${esc(m.nome)} — ${esc(m.efeito)}</option>`).join("")}</select></label>
+        <div class="linha"><input id="modulo-custom-${e.id}" placeholder="Módulo personalizado (nome)">
+          <button data-acao="add-modulo-custom" data-id="${e.id}">Adicionar</button></div>` : ""}
+      </details>
+    </div>` : ""}
   </div>`;
 }
 
-// ---------------- Combate (rodapé da ficha única) ----------------
-
-function fichaDe(tokenId: string): Ficha | null {
-  return tokens.find((x) => x.id === tokenId)?.ficha ?? null;
-}
+function fichaDe(tokenId: string): Ficha | null { return tokens.find((x) => x.id === tokenId)?.ficha ?? null; }
 
 function viewCombate(t: TokenInfo | null): string {
   const comFicha = tokens.filter((x) => x.ficha);
@@ -368,8 +357,10 @@ function viewCombate(t: TokenInfo | null): string {
               .map((c) => {
                 const f = fichaDe(c.tokenId);
                 return `<div class="combatente ${c.agiu ? "agiu" : ""}">
-                  <div class="combatente-info"><b>${esc(c.nome)}</b>${c.chefe ? ` <span class="selo-chefe">Chefe</span>` : ""}${c.agiu ? " · já agiu" : ""}
-                    ${f ? `<span class="nota">PV ${f.pv.atual}/${f.pv.max} · PM ${f.pm.atual}/${f.pm.max} · PA ${f.pa} · PAr ${f.par} · Dívida ${f.divida}</span>` : ""}</div>
+                  <div class="combatente-info"><b>${combate.ativo && !c.agiu && c.grupo === combate.iniciativa && (!combate.agindoId || combate.agindoId === c.tokenId) ? "❗ " : ""}${esc(c.nome)}</b>${combate.agindoId === c.tokenId ? ` <span class="selo-chefe">agindo</span>` : ""}${c.chefe ? ` <span class="selo-chefe">Chefe</span>` : ""}${c.agiu ? " · já agiu" : ""}
+                    ${f ? (c.grupo === "aliados" || ehGM
+                      ? `<span class="nota">PV ${f.pv.atual}/${f.pv.max} · PM ${f.pm.atual}/${f.pm.max} · PA ${f.pa} · PAr ${f.par} · Dívida ${f.divida}</span>`
+                      : `<span class="nota">dano sofrido: ${Math.max(0, f.pv.max - f.pv.atual)} · PA ${f.pa} · PAr ${f.par}</span>`) : ""}</div>
                   <div class="linha compacta">
                     <button data-acao="turno" data-id="${esc(c.tokenId)}" data-falha="0" title="Concluir turno sem falha: grupo mantém a iniciativa">Sem falha</button>
                     <button data-acao="turno" data-id="${esc(c.tokenId)}" data-falha="1" title="Concluir turno com falha: iniciativa passa ao adversário">Com falha</button>
@@ -391,7 +382,7 @@ function viewCombate(t: TokenInfo | null): string {
     <div class="secao-topo"><h3>${ICO_ESPADAS} Combate ${combate.ativo ? `· Rodada ${combate.rodada}` : ""}</h3>
       <span class="nota">${combate.ativo ? `iniciativa: ${combate.iniciativa === "aliados" ? "Aliados" : "Inimigos"}` : "não iniciado"}</span></div>
     <div class="linha">
-      ${combate.ativo ? `<button data-acao="encerrar-combate">Encerrar</button>` : `<button class="primario" data-acao="iniciar-combate">Iniciar combate</button>`}
+      ${ehGM ? (combate.ativo ? `<button data-acao="encerrar-combate">Encerrar combate</button>` : `<button class="primario" data-acao="iniciar-combate">Iniciar combate</button>`) : `<span class="nota">só o mestre inicia/encerra</span>`}
       <button data-acao="nova-rodada" ${combate.ativo ? "" : "disabled"}>Nova rodada</button>
       <button data-acao="passar-iniciativa" ${combate.ativo ? "" : "disabled"}>Passar iniciativa</button>
     </div>
@@ -417,7 +408,54 @@ function viewCombate(t: TokenInfo | null): string {
     }
     ${grupoView("aliados", "Aliados")}
     ${grupoView("inimigos", "Inimigos")}
-    <p class="nota">Turno sem falhas (ou sem testes): o grupo mantém a iniciativa. Qualquer falha passa ao adversário. Reações não alteram. Chefe age após cada PJ, sem PAr próprio.</p>
+    <p class="nota">Exclamação = pode agir. Clique no token no mapa para abrir o menu de ações; clicar fora devolve a vez ao grupo. Falha não corta o turno: decide para onde a iniciativa vai ao encerrar. Encerrar combate apaga arcos, bolas e ícones.</p>
+  </section>`;
+}
+
+function viewChat(): string {
+  const itens = [...chat].reverse();
+  return `<section class="cartao"><h3>Chat da mesa</h3>
+    <p class="nota">Histórico compartilhado e persistente da sala (últimos ${chat.length} eventos). Ameaças: só o dano sofrido aparece, sem PV total.</p>
+    ${itens.length ? `<ul class="log chat-log">${itens.map((e) => `<li><span class="nota">${new Date(e.quando).toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" })} · ${esc(e.tipo)}</span><br>${esc(e.texto)}</li>`).join("")}</ul>` : `<p class="vazio">Nenhum evento ainda.</p>`}
+  </section>`;
+}
+
+function talentosReacao(f: Ficha): Talento[] {
+  return f.talentos.filter((tal) => ACOES.some((a) => a.tipo === "reacao" && a.nome === tal.acao)
+    || /rea[çc][ãa]o|quando.*(alvo|atacad|defend)/i.test(tal.gatilho));
+}
+
+function viewReacao(): string {
+  const p = combate.pendente;
+  const alvoTok = tokens.find((x) => x.id === reacaoTokenId);
+  const atacanteTok = p ? tokens.find((x) => x.id === p.atacanteId) : null;
+  if (!p || !alvoTok?.ficha || !atacanteTok?.ficha) {
+    return `<section class="cartao menu-token"><p class="vazio">Nenhuma reação pendente.</p>
+      <button data-acao="reacao-fechar">Fechar</button></section>`;
+  }
+  const f = alvoTok.ficha;
+  if (p.aguardando === "critico") {
+    return `<section class="cartao menu-token">
+      <div class="secao-topo"><h3>Sucesso Crítico!</h3><span class="nota">${esc(atacanteTok.ficha.nome)}</span></div>
+      <p>${esc(p.rotulo)} contra ${esc(f.nome)}: escolha o efeito do crítico.</p>
+      <div class="menu-opcoes">
+        <button data-acao="critico-escolher" data-valor="impacto">Impacto <span class="nota">maximiza o dado de dano</span></button>
+        <button data-acao="critico-escolher" data-valor="abertura">Abertura <span class="nota">dano normal + Exposto no alvo</span></button>
+      </div></section>`;
+  }
+  const gratis = bloqueiosGratuitos(f) - (f.bloqueiosGratisUsados ?? 0);
+  const arm = f.equipamentos.find((e) => e.kind === "defesa" && e.equipado && e.tipoDefesa?.startsWith("armadura"));
+  const esquivaCusto = !arm || arm.tipoDefesa === "armadura-leve" ? "livre" : "1 PAr/PA ou Dívida";
+  return `<section class="cartao menu-token">
+    <div class="secao-topo"><h3>◎ ${esc(f.nome)} é alvo!</h3><span class="nota">PA ${f.pa} · PAr ${f.par} · PM ${f.pm.atual}</span></div>
+    <p>${esc(atacanteTok.ficha.nome)} · ${esc(p.rotulo)}${p.alvoIds.length > 1 ? ` <span class="nota">(área: ${p.resolvidos.length + 1} de ${p.alvoIds.length})</span>` : ""}</p>
+    <div class="menu-opcoes">
+      <button data-acao="reacao-escolher" data-defesa="esquiva">Esquivar <span class="nota">CD DES ${f.atributos.DES} · ${esquivaCusto}</span></button>
+      <button data-acao="reacao-escolher" data-defesa="bloqueio">Bloquear <span class="nota">acerto automático · dano − d${dadoBloqueio(f) ?? "—"} (mín. 1)${gratis > 0 ? ` · ${gratis} grátis do escudo` : ""}</span></button>
+      ${talentosReacao(f).map((tal) => `<button data-acao="reacao-escolher" data-defesa="talento" data-id="${tal.id}">${esc(tal.nome)} <span class="nota">${esc(rotuloCustoTalento(tal))}${tal.teste ? ` · CD ${tal.teste} ${f.atributos[tal.teste]}` : ""}</span></button>`).join("")}
+      <button data-acao="reacao-escolher" data-defesa="nenhuma">Não reagir <span class="nota">CD DES ${f.atributos.DES}</span></button>
+    </div>
+    <div class="linha menu-rodape"><button data-acao="reacao-cancelar">Cancelar ação</button></div>
   </section>`;
 }
 
@@ -443,125 +481,370 @@ function viewReferencia(): string {
   </div>`;
 }
 
-// ---------------- Ações ----------------
+// ---------------- Bastidores (somente leitura; GM ajusta condições) ----------------
+function viewBastidores(): string {
+  const linhas = combate.combatentes.map((c) => {
+    const f = fichaDe(c.tokenId);
+    if (!f) return "";
+    const numeros = c.grupo === "aliados" || ehGM
+      ? `PV ${f.pv.atual}/${f.pv.max} · PM ${f.pm.atual}/${f.pm.max}`
+      : `dano sofrido ${Math.max(0, f.pv.max - f.pv.atual)}`;
+    return `<div class="combatente">
+      <div class="combatente-info"><b>${esc(c.nome)}</b> <span class="nota">${c.grupo === "aliados" ? "Aliado" : "Ameaça"}${c.agiu ? " · já agiu" : ""}${combate.agindoId === c.tokenId ? " · agindo" : ""}</span>
+        <span class="nota">${numeros} · PA ${f.pa} · PAr ${f.par} · Dívida ${f.divida} · Sangrando ${f.sangrando} · Cicatrizes ${f.cicatrizes}</span>
+        <span class="nota">Condições: ${f.condicoes.length ? esc(f.condicoes.join(", ")) : "nenhuma"}</span></div>
+      ${ehGM ? `<div class="linha compacta">${CONDICOES_CFG.map((cfg) =>
+        `<button class="mini-texto ${f.condicoes.includes(cfg.nome) ? "primario" : ""}" data-acao="toggle-condicao" data-id="${esc(c.tokenId)}" data-condicao="${esc(cfg.nome)}" title="${esc(cfg.efeito)}">${esc(cfg.nome)}</button>`).join("")}</div>` : ""}
+    </div>`;
+  }).join("");
+  return `<section class="cartao">
+    <h3>Bastidores</h3>
+    <p class="nota">O que roda por trás do combate: condições, Dívida Tática, Fôlego e PA/PAr são automáticos e aparecem nos tokens. ${ehGM ? "Como mestre, você pode ligar/desligar condições aqui." : "Somente leitura para jogadores."}</p>
+    ${combate.ativo ? linhas || `<p class="vazio">Nenhum combatente.</p>` : `<p class="vazio">Combate não iniciado. Arcos, bolas e ícones só aparecem em combate.</p>`}
+  </section>`;
+}
 
+// ---------------- Menu contextual do token (popover ancorado) ----------------
+function combatenteDoMenu() { return combate.combatentes.find((c) => c.tokenId === menuTokenId) ?? null; }
+function posicoesOponentes(grupo: Grupo): Array<{ x: number; y: number }> {
+  return combate.combatentes
+    .filter((c) => c.grupo !== grupo)
+    .map((c) => tokens.find((t) => t.id === c.tokenId)?.posicao)
+    .filter((p): p is { x: number; y: number } => !!p);
+}
+
+function viewMenuToken(): string {
+  const tok = tokens.find((t) => t.id === menuTokenId);
+  const c = combatenteDoMenu();
+  if (!tok?.ficha || !c || !combate.ativo) {
+    return `<section class="cartao menu-token"><p class="vazio">Sem combate ativo para este token.</p>
+      <button data-acao="menu-cancelar">Fechar</button></section>`;
+  }
+  const f = tok.ficha;
+  const origem = tok.posicao ?? { x: 0, y: 0 };
+  const oponentes = posicoesOponentes(c.grupo);
+  const armas = f.equipamentos.filter((e) => e.kind === "arma" && e.equipado
+    && opcaoDentroDoAlcance(e.alcance, origem, oponentes, grade.dpi, grade.temGrade));
+  const talentosDaAcao = (acaoNome: string) => f.talentos.filter((t) => t.acao === acaoNome);
+  const talentosSoltos = f.talentos.filter((t) => !t.acao);
+  const cabecalho = `<div class="secao-topo"><h3>${esc(f.nome)}</h3>
+      <span class="nota">PA ${f.pa} · PAr ${f.par} · PM ${f.pm.atual}</span></div>`;
+  const pend = combate.pendente;
+  if (pend && pend.atacanteId === menuTokenId) {
+    return `<section class="cartao menu-token">${cabecalho}
+      <p>${pend.aguardando === "mira"
+        ? `◎ <b>${esc(pend.rotulo)}</b>: clique no token alvo no mapa${pend.areaRaioQ ? ` (área de ${pend.areaRaioQ}q a partir dele)` : ""}.`
+        : `Aguardando reação do alvo de <b>${esc(pend.rotulo)}</b>…`}</p>
+      <div class="linha menu-rodape"><button data-acao="mira-cancelar">Cancelar</button></div>
+    </section>`;
+  }
+  const rodape = `<div class="linha menu-rodape">
+      ${menuCategoria ? `<button data-acao="menu-voltar">← Voltar</button>` : ""}
+      <button data-acao="menu-cancelar">Cancelar</button>
+      <button class="primario" data-acao="menu-encerrar-turno">Encerrar turno</button>
+    </div>`;
+
+  if (movendo) {
+    return `<section class="cartao menu-token">${cabecalho}
+      <p>Mova o token livremente dentro da aura de 6 quadrados.</p>
+      <p class="nota">Encerrar o movimento gasta ${f.par > 0 ? "1 PAr" : "1 PA"}.</p>
+      <div class="linha"><button class="primario grande" data-acao="menu-encerrar-movimento">Encerrar movimento</button>
+      <button data-acao="menu-cancelar-movimento">Cancelar</button></div></section>`;
+  }
+
+  if (!menuCategoria) {
+    const temAtaque = armas.length > 0;
+    return `<section class="cartao menu-token">${cabecalho}
+      <div class="menu-opcoes">
+        <button data-acao="menu-cat" data-valor="acoes">Ações</button>
+        <button data-acao="menu-cat" data-valor="complexas">Ações Complexas</button>
+        <button data-acao="menu-cat" data-valor="reacoes">Reações</button>
+        <button data-acao="menu-mover" ${f.pa + f.par > 0 ? "" : "disabled"}>Movimento (6q)</button>
+        ${talentosSoltos.length ? `<button data-acao="menu-cat" data-valor="talentos">Talentos</button>` : ""}
+      </div>
+      ${!temAtaque && grade.temGrade ? `<p class="nota">Sem alvo no alcance das armas equipadas: Atacar não aparece até se mover.</p>` : ""}
+      ${rodape}</section>`;
+  }
+
+  if (menuCategoria === "reacoes") {
+    const reacoes = f.talentos.filter((t) => ACOES.some((a) => a.tipo === "reacao" && a.nome === t.acao));
+    return `<section class="cartao menu-token">${cabecalho}
+      <p class="nota">Reações surgem automaticamente quando você é alvo de um ataque ou talento.</p>
+      <div class="menu-opcoes">
+        ${ACOES.filter((a) => a.tipo === "reacao").map((a) =>
+          `<button data-acao="menu-acao" data-nome="${esc(a.nome)}">${esc(a.nome)} <span class="nota">${esc(a.custo)}</span></button>`).join("")}
+        ${reacoes.map((t) => `<button data-acao="menu-talento" data-id="${t.id}">${esc(t.nome)} <span class="nota">${esc(rotuloCustoTalento(t))}</span></button>`).join("")}
+      </div>${rodape}</section>`;
+  }
+
+  if (menuCategoria === "talentos") {
+    return `<section class="cartao menu-token">${cabecalho}
+      <div class="menu-opcoes">${f.talentos.map((t) =>
+        `<button data-acao="menu-talento" data-id="${t.id}">${esc(t.nome)} <span class="nota">${esc(rotuloCustoTalento(t))}${t.alcance ? ` · ${esc(t.alcance)}` : ""}</span></button>`).join("")}
+      </div>${rodape}</section>`;
+  }
+
+  const tipo = menuCategoria === "complexas" ? "complexa" : "acao";
+  const acoes = ACOES.filter((a) => a.tipo === tipo && a.nome !== "Mover").filter((a) => {
+    if (a.nome === "Atacar") return armas.length > 0;
+    if (a.nome === "Manobra de Combate") return opcaoDentroDoAlcance("Adjacente", origem, oponentes, grade.dpi, grade.temGrade);
+    return true;
+  });
+  return `<section class="cartao menu-token">${cabecalho}
+    <label class="campo-inline">CD do teste <input id="cd-teste" type="number" value="${cdTeste}"></label>
+    <div class="menu-opcoes">
+      ${acoes.map((a) => {
+        const sub = a.nome === "Atacar"
+          ? armas.map((arma) => `<button class="submenu" data-acao="menu-atacar" data-id="${arma.id}">↳ ${esc(arma.nome)} <span class="nota">d${arma.dadoDano} · ${esc(arma.alcance ?? "")}</span></button>`).join("")
+          : "";
+        const tals = talentosDaAcao(a.nome).map((t) =>
+          `<button class="submenu" data-acao="menu-talento" data-id="${t.id}">↳ ${esc(t.nome)} <span class="nota">${esc(rotuloCustoTalento(t))}</span></button>`).join("");
+        return `<button data-acao="menu-acao" data-nome="${esc(a.nome)}">${esc(a.nome)} <span class="nota">${esc(a.custo)}${a.teste ? ` · ${esc(a.teste)}` : ""}</span></button>${sub}${tals}`;
+      }).join("")}
+    </div>${rodape}</section>`;
+}
+
+/** Aplica Fôlego à ficha e encerra o turno no estado de combate. */
+async function encerrarTurnoCompleto(tokenId: string) {
+  const tok = tokens.find((t) => t.id === tokenId);
+  if (tok?.ficha) {
+    const f = structuredClone(tok.ficha);
+    const max = paParMaximos(f.tipo, f.categoria);
+    Object.assign(f, aplicarFolegoMax(max.pa, max.par, f.divida));
+    f.bloqueiosGratisUsados = 0;
+    await store.salvarFicha(tokenId, f);
+  }
+  const rodadaAntes = combate.rodada;
+  const nomeQuem = tok?.ficha?.nome ?? "Combatente";
+  combate = encerrarTurnoEstado(combate, tokenId);
+  combate.auraMovimentoId = null;
+  combate.pendente = null; combate.alvosIds = []; combate.alvoId = null;
+  await store.salvarCombate(combate);
+  movendo = false; menuCategoria = null;
+  await anunciar(`${nomeQuem} encerra o turno (Fôlego de Combate) — iniciativa: ${combate.iniciativa === "aliados" ? "Aliados" : "Inimigos"}${combate.rodada > rodadaAntes ? ` · Rodada ${combate.rodada}` : ""}`, "sistema");
+  if (menuTokenId === tokenId && OBR.isAvailable) {
+    await OBR.player.deselect().catch(() => undefined);
+    await OBR.popover.close("com.degrausdedados/menu-token").catch(() => undefined);
+  }
+  await recarregar();
+}
+
+/** Depois de gastar PA: se esgotou, o turno encerra sozinho (com Fôlego). */
+async function talvezEncerrarPorPa(tokenId: string) {
+  const tok = tokens.find((t) => t.id === tokenId);
+  if (tok?.ficha && tok.ficha.pa <= 0 && combate.agindoId === tokenId) {
+    await anunciar(`${tok.ficha.nome} esgotou os PA — turno encerrado, Fôlego de Combate aplicado.`);
+    await encerrarTurnoCompleto(tokenId);
+    return true;
+  }
+  return false;
+}
+
+async function iniciarMira(p: Omit<AcaoPendente, "id" | "aguardando" | "alvoIds" | "resolvidos">) {
+  const pendente: AcaoPendente = { ...p, id: novoId("pend"), aguardando: "mira", alvoIds: [], resolvidos: [] };
+  await salvarCombate((c) => { c.pendente = pendente; c.alvosIds = []; c.alvoId = null; });
+  menuCategoria = null; render();
+}
+
+async function cancelarPendente(voltarMenu: boolean) {
+  const atacanteId = combate.pendente?.atacanteId;
+  await salvarCombate((c) => { c.pendente = null; c.alvosIds = []; c.alvoId = null; });
+  if (voltarMenu && atacanteId && OBR.isAvailable && reacaoTokenId) {
+    location.search = `?menu=${encodeURIComponent(atacanteId)}`;
+    return;
+  }
+  render();
+}
+
+/** Resolve a ação pendente contra o alvo atual (defesa escolhida ou crítico). */
+async function resolverPendente(defesa: Defesa, talentoReacaoId?: string, criticoEscolha?: "impacto" | "abertura") {
+  const p = combate.pendente;
+  if (!p || !reacaoTokenId) return;
+  const atacanteTok = tokens.find((x) => x.id === p.atacanteId);
+  const alvoTok = tokens.find((x) => x.id === reacaoTokenId);
+  if (!atacanteTok?.ficha || !alvoTok?.ficha) { await cancelarPendente(false); return; }
+  const atacante = structuredClone(atacanteTok.ficha);
+  // Custos do atacante cobrados uma única vez (área resolve vários alvos).
+  if (!p.custosCobrados) {
+    if (p.tipo === "ataque") atacante.pa = Math.max(0, atacante.pa - 1);
+    else {
+      const tal = atacante.talentos.find((x) => x.id === p.talentoId);
+      atacante.pm.atual = Math.max(0, atacante.pm.atual - p.custoPm);
+      if (tal) { atacante.pa = Math.max(0, atacante.pa - tal.custoPa); atacante.par = Math.max(0, atacante.par - tal.custoPar); }
+    }
+  }
+  const talentoReacao = talentoReacaoId ? alvoTok.ficha.talentos.find((x) => x.id === talentoReacaoId) : undefined;
+  const saida = resolverAtaque({
+    atacante, alvo: alvoTok.ficha, atributo: p.atributo, degrauBase: p.degrauBase,
+    defesa, talentoReacao, dadoDano: p.dadoDano, area: p.areaRaioQ > 0,
+    criticoEscolha, rotuloAcao: p.rotulo,
+    testePronto: p.teste ? { ...p.teste, grau: p.teste.grau as never } : undefined,
+  });
+  await store.salvarFicha(p.atacanteId, saida.atacante);
+  await store.salvarFicha(reacaoTokenId, saida.alvo);
+  if (saida.precisaEscolhaCritico && saida.teste) {
+    await salvarCombate((c) => {
+      if (!c.pendente) return;
+      c.pendente.aguardando = "critico"; c.pendente.custosCobrados = true;
+      c.pendente.defesa = defesa; c.pendente.talentoReacaoId = talentoReacaoId;
+      c.pendente.teste = { ...saida.teste!, grau: saida.teste!.grau };
+    });
+    await anunciar(saida.eventos.join(" · "), "rolagem");
+    await recarregar(); return;
+  }
+  await anunciar(saida.eventos.join(" · "), saida.danoFinal > 0 ? "dano" : "rolagem");
+  await marcarResultadoTeste(p.atacanteId, p.tipo === "ataque" ? "Atacar" : p.rotulo, saida.falhou);
+  const resolvidos = [...p.resolvidos, reacaoTokenId];
+  const restantes = p.alvoIds.filter((id) => !resolvidos.includes(id));
+  if (restantes.length) {
+    await salvarCombate((c) => {
+      if (!c.pendente) return;
+      c.pendente.resolvidos = resolvidos; c.pendente.custosCobrados = true;
+      c.pendente.aguardando = "reacao"; c.pendente.teste = undefined;
+      c.alvosIds = restantes; c.alvoId = restantes[0];
+    });
+    location.search = `?reacao=${encodeURIComponent(restantes[0])}`;
+    return;
+  }
+  await salvarCombate((c) => { c.pendente = null; c.alvosIds = []; c.alvoId = null; });
+  await recarregar();
+  const encerrou = await talvezEncerrarPorPa(p.atacanteId);
+  if (!encerrou && OBR.isAvailable) location.search = `?menu=${encodeURIComponent(p.atacanteId)}`;
+  else if (!encerrou) render();
+}
+
+async function marcarResultadoTeste(tokenId: string, acaoNome: string, falhou: boolean) {
+  await salvarCombate((c) => {
+    const quem = c.combatentes.find((x) => x.tokenId === tokenId);
+    if (!quem) return;
+    if (falhou) quem.falhou = true;
+    quem.repetidas = [...(quem.repetidas ?? []), acaoNome];
+  });
+}
+
+// ---------------- Ações ----------------
 function setPath(obj: Record<string, unknown>, path: string, value: unknown) {
   const parts = path.split(".");
   let cur: Record<string, unknown> = obj;
   for (const p of parts.slice(0, -1)) cur = cur[p] as Record<string, unknown>;
   cur[parts[parts.length - 1]] = value;
 }
-
 async function salvarCombate(mut: (c: EstadoCombate) => void) {
-  const c = structuredClone(combate);
-  mut(c);
-  combate = c;
-  await store.salvarCombate(c);
-  render();
+  const c = structuredClone(combate); mut(c); combate = c;
+  await store.salvarCombate(c); render();
 }
 
 function bind() {
   const sel = app.querySelector<HTMLSelectElement>("#sel-token");
   sel?.addEventListener("change", () => {
-    selecionadoId = sel.value;
-    atrAberto = null;
-    talentoAberto = null;
-    ultimoResultado = null;
-    aviso = "";
-    render();
+    selecionadoId = sel.value; atrAberto = null; talentoAberto = null; equipAberto = null;
+    ultimoResultado = null; aviso = ""; rascunho = null; render();
   });
-
   app.querySelectorAll<HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement>("[data-campo]").forEach((el) => {
     el.addEventListener("change", async () => {
       const campo = el.dataset.campo!;
-      const valor = el.type === "number" || campo === "dadoRiqueza" ? Number(el.value) : el.value;
+      const valor = el.type === "number" ? Number(el.value) : el.value;
       await salvarFichaAtual((f) => setPath(f as unknown as Record<string, unknown>, campo, valor));
     });
-    // editar valor do atributo não pode disparar a rolagem do cartão
     el.addEventListener("click", (e) => e.stopPropagation());
   });
-
+  // criação guiada
+  app.querySelectorAll<HTMLInputElement | HTMLSelectElement>("[data-criacao]").forEach((el) => {
+    el.addEventListener("change", () => {
+      if (!rascunho) return;
+      const campo = el.dataset.criacao as keyof RascunhoCriacao;
+      (rascunho as any)[campo] = el.type === "number" ? Number(el.value) : el.value;
+      render();
+    });
+  });
+  app.querySelectorAll<HTMLInputElement>("[data-criacao-atr]").forEach((el) => {
+    el.addEventListener("change", () => { if (rascunho) { rascunho.atributos[el.dataset.criacaoAtr as Atributo] = Number(el.value); render(); } });
+  });
+  app.querySelectorAll<HTMLInputElement | HTMLSelectElement>("[data-criacao-talento]").forEach((el) => {
+    el.addEventListener("change", () => {
+      if (!rascunho) return;
+      const tal = rascunho.talentos[Number(el.dataset.criacaoTalento)];
+      (tal as any)[el.dataset.sub!] = el.type === "number" ? Number(el.value) : el.value;
+      render();
+    });
+  });
+  // talentos estruturados
+  app.querySelectorAll<HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement>("[data-talento]").forEach((el) => {
+    el.addEventListener("change", async () => {
+      const id = el.dataset.talento!; const sub = el.dataset.sub!;
+      const valor = el.type === "checkbox" ? (el as HTMLInputElement).checked : el.type === "number" ? Number(el.value) : el.value;
+      await salvarFichaAtual((f) => { const tal = f.talentos.find((x) => x.id === id); if (tal) (tal as any)[sub] = valor; });
+    });
+  });
+  // equipamentos estruturados
+  app.querySelectorAll<HTMLInputElement | HTMLSelectElement>("[data-equip]").forEach((el) => {
+    el.addEventListener("change", async () => {
+      const id = el.dataset.equip!; const sub = el.dataset.sub!;
+      let valor: unknown = el.type === "number" ? Number(el.value) : el.value;
+      if (sub === "dadoBloqueio" && valor === 0) valor = null;
+      await salvarFichaAtual((f) => { const eq = f.equipamentos.find((x) => x.id === id); if (eq) (eq as any)[sub] = valor; });
+    });
+  });
+  app.querySelectorAll<HTMLSelectElement>("[data-modulo-catalogo]").forEach((el) => {
+    el.addEventListener("change", async () => {
+      if (!el.value) return;
+      const id = el.dataset.moduloCatalogo!;
+      await salvarFichaAtual((f) => {
+        const eq = f.equipamentos.find((x) => x.id === id); if (!eq) return;
+        const mod = catalogoModulos(eq).find((m) => m.nome === el.value);
+        if (mod && !eq.modulos.some((x) => x.nome === mod.nome)) eq.modulos.push({ ...mod });
+      });
+    });
+  });
   const cd = app.querySelector<HTMLInputElement>("#cd-teste");
   cd?.addEventListener("change", () => (cdTeste = Number(cd.value) || 10));
-  const df = app.querySelector<HTMLSelectElement>("#dano-faces");
-  df?.addEventListener("change", () => (danoFaces = Number(df.value)));
-  const da = app.querySelector<HTMLInputElement>("#dano-area");
-  da?.addEventListener("change", () => (danoArea = da.checked));
-
   const overlay = app.querySelector<HTMLElement>("[data-acao-fundo]");
-  overlay?.addEventListener("click", (e) => {
-    if (e.target === overlay) {
-      referenciaAberta = false;
-      render();
-    }
-  });
-
-  app.querySelectorAll<HTMLButtonElement>("[data-acao]").forEach((b) =>
-    b.addEventListener("click", () => void acao(b)),
-  );
+  overlay?.addEventListener("click", (e) => { if (e.target === overlay) { referenciaAberta = false; render(); } });
+  app.querySelectorAll<HTMLButtonElement>("[data-acao]").forEach((b) => b.addEventListener("click", () => void acao(b)));
 }
 
 async function acao(b: HTMLButtonElement) {
   const tipo = b.dataset.acao!;
   const t = selecionado();
-
   switch (tipo) {
-    case "abrir-referencia":
-      referenciaAberta = true;
-      render();
-      return;
-    case "fechar-referencia":
-      referenciaAberta = false;
-      render();
-      return;
-    case "criar-ficha":
-    case "criar-invocado": {
-      if (!t) return;
-      const f = tipo === "criar-invocado" ? fichaInvocado() : fichaPadrao(t.nome);
-      await store.salvarFicha(t.id, f);
-      await recarregar();
-      return;
+    case "abrir-referencia": referenciaAberta = true; render(); return;
+    case "fechar-referencia": referenciaAberta = false; render(); return;
+    case "criacao-tipo":
+      if (rascunho) { rascunho.tipo = b.dataset.valor as RascunhoCriacao["tipo"]; render(); } return;
+    case "criar-ficha-guiada": {
+      if (!t || !rascunho) return;
+      errosCriacao = validarCriacao(rascunho);
+      if (Object.keys(errosCriacao).length) { render(); return; }
+      await store.salvarFicha(t.id, construirFicha(rascunho));
+      rascunho = null; await recarregar(); return;
     }
+    case "criar-invocado":
+      if (!t) return;
+      await store.salvarFicha(t.id, fichaInvocado());
+      rascunho = null; await recarregar(); return;
     case "res": {
-      const campo = b.dataset.campo!;
-      const delta = Number(b.dataset.delta);
+      const campo = b.dataset.campo!; const delta = Number(b.dataset.delta);
       await salvarFichaAtual((f) => {
         const atual = campo.split(".").reduce<unknown>((o, p) => (o as Record<string, unknown>)[p], f) as number;
         setPath(f as unknown as Record<string, unknown>, campo, Math.max(0, atual + delta));
-      });
-      return;
+      }); return;
     }
-    case "folego":
-      await salvarFichaAtual((f) => Object.assign(f, aplicarFolego(f.divida)));
+    case "cicatriz":
+      if (!ehGM) return;
+      await salvarFichaAtual((f) => { f.cicatrizes = Math.max(0, Math.min(REGRAS.cicatrizesMax, f.cicatrizes + Number(b.dataset.delta))); });
       return;
-    case "condicao": {
-      const c = b.dataset.condicao!;
-      await salvarFichaAtual((f) => {
-        f.condicoes = f.condicoes.includes(c) ? f.condicoes.filter((x) => x !== c) : [...f.condicoes, c];
-      });
-      return;
-    }
     case "abrir-atributo": {
       const atr = b.dataset.atr as Atributo;
-      atrAberto = atrAberto === atr ? null : atr;
-      render();
-      return;
+      atrAberto = atrAberto === atr ? null : atr; render(); return;
     }
-    case "fechar-atributo":
-      atrAberto = null;
-      render();
-      return;
+    case "fechar-atributo": atrAberto = null; render(); return;
     case "degrau": {
       const atr = b.dataset.atr as Atributo;
-      degraus[atr] = Math.max(-4, Math.min(4, degraus[atr] + Number(b.dataset.delta)));
-      render();
-      return;
+      degraus[atr] = Math.max(-4, Math.min(4, degraus[atr] + Number(b.dataset.delta))); render(); return;
     }
     case "degrau-exato": {
       const atr = b.dataset.atr as Atributo;
-      degraus[atr] = Math.max(-4, Math.min(4, Number(b.dataset.valor)));
-      render();
-      return;
+      degraus[atr] = Math.max(-4, Math.min(4, Number(b.dataset.valor))); render(); return;
     }
     case "rolar-teste": {
       if (!t?.ficha) return;
@@ -570,69 +853,74 @@ async function acao(b: HTMLButtonElement) {
       const deg = r.degrau === 0 ? "base" : r.degrau > 0 ? `+${r.degrau} vantagem` : `${r.degrau} desvantagem`;
       const texto = `${t.ficha.nome} · ${atr} (${deg}, ${r.rotuloDados}): [${r.dados.join(", ")}] ${fmtMod(r.modificador)} = ${r.total} vs CD ${r.cd} — ${ROTULO_GRAU[r.grau]}`;
       ultimoResultado = { atr, texto, grau: r.grau };
-      await anunciar(texto);
-      return;
+      await anunciar(texto); return;
     }
-    case "abrir-talento": {
-      const idx = Number(b.dataset.idx);
-      talentoAberto = talentoAberto === idx ? null : idx;
-      aviso = "";
-      render();
-      return;
+    case "abrir-talento": talentoAberto = talentoAberto === b.dataset.id ? null : b.dataset.id!; aviso = ""; render(); return;
+    case "add-talento": {
+      const tal = talentoVazio("Novo talento");
+      await salvarFichaAtual((f) => f.talentos.push(tal));
+      talentoAberto = tal.id; render(); return;
     }
-    case "editar-talentos":
-      editandoTalentos = !editandoTalentos;
-      talentoAberto = null;
-      render();
-      return;
+    case "remover-talento":
+      await salvarFichaAtual((f) => { f.talentos = f.talentos.filter((x) => x.id !== b.dataset.id); }); return;
     case "usar-talento": {
       if (!t?.ficha) return;
-      const idx = Number(b.dataset.idx);
-      const texto = t.ficha.talentos[idx];
-      if (!texto) return;
-      const custo = custoTalento(texto);
+      const tal = t.ficha.talentos.find((x) => x.id === b.dataset.id); if (!tal) return;
+      let extra = 0;
+      if (tal.escalavel) {
+        const teto = Math.max(0, REGRAS.tetoPmTalento - tal.custoPm);
+        const resp = window.prompt(`Talento escalável (+*): quantos PM extras? (0 a ${teto}, teto ${REGRAS.tetoPmTalento} PM)`, "0");
+        if (resp === null) return;
+        extra = Math.max(0, Math.min(teto, Math.trunc(Number(resp) || 0)));
+      }
+      const custoPm = tal.custoPm + extra;
       const f = t.ficha;
-      if (f.pm.atual < custo.pm || f.pa < custo.pa || f.par < custo.par) {
-        aviso = `Saldo insuficiente para ${nomeTalento(texto)} (custa ${rotuloCusto(texto)}; PM ${f.pm.atual} · PA ${f.pa} · PAr ${f.par}).`;
-        render();
-        return;
+      if (f.pm.atual < custoPm || f.pa < tal.custoPa || f.par < tal.custoPar) {
+        aviso = `Saldo insuficiente para ${tal.nome} (custa ${custoPm} PM${tal.custoPa ? ` · ${tal.custoPa} PA` : ""}${tal.custoPar ? ` · ${tal.custoPar} PAr` : ""}; PM ${f.pm.atual} · PA ${f.pa} · PAr ${f.par}).`;
+        render(); return;
       }
       aviso = "";
-      await salvarFichaAtual((x) => {
-        x.pm.atual -= custo.pm;
-        x.pa -= custo.pa;
-        x.par -= custo.par;
-      });
-      await anunciar(`${f.nome} usa ${nomeTalento(texto)} (${rotuloCusto(texto)})`);
+      await salvarFichaAtual((x) => { x.pm.atual -= custoPm; x.pa -= tal.custoPa; x.par -= tal.custoPar; });
+      await anunciar(`${f.nome} usa ${tal.nome} (${custoPm} PM${extra ? `, +${extra} escalado` : ""}${tal.custoPa ? ` · ${tal.custoPa} PA` : ""}${tal.custoPar ? ` · ${tal.custoPar} PAr` : ""})${tal.teste ? ` — alvo testa ${tal.teste}` : ""}`, "talento");
       return;
     }
-    case "add-item": {
-      const campo = b.dataset.campo as "talentos" | "inventario";
-      const input = app.querySelector<HTMLInputElement>(`#novo-${campo}`);
-      const valor = input?.value.trim();
-      if (!valor) return;
-      await salvarFichaAtual((f) => f[campo].push(valor));
-      return;
+    case "abrir-equip": equipAberto = equipAberto === b.dataset.id ? null : b.dataset.id!; render(); return;
+    case "add-equip": {
+      const kind = b.dataset.kind as Equipamento["kind"];
+      const eq: Equipamento = kind === "arma" ? equipamentoDoKit("arma-leve")
+        : kind === "defesa" ? equipamentoDoKit("armadura-leve")
+        : { id: novoId("eq"), kind: "item", nome: "Novo item", equipado: false, modulos: [], quantidade: 1, descricao: "" };
+      if (kind !== "item") eq.nome = kind === "arma" ? "Nova arma" : "Nova defesa";
+      await salvarFichaAtual((f) => f.equipamentos.push(eq));
+      equipAberto = eq.id; render(); return;
     }
-    case "remover-item": {
-      const campo = b.dataset.campo as "talentos" | "inventario";
-      const idx = Number(b.dataset.idx);
-      await salvarFichaAtual((f) => f[campo].splice(idx, 1));
-      return;
+    case "remover-equip":
+      await salvarFichaAtual((f) => { f.equipamentos = f.equipamentos.filter((x) => x.id !== b.dataset.id); }); return;
+    case "equipar":
+      await salvarFichaAtual((f) => { const eq = f.equipamentos.find((x) => x.id === b.dataset.id); if (eq) eq.equipado = !eq.equipado; }); return;
+    case "remover-modulo":
+      await salvarFichaAtual((f) => { const eq = f.equipamentos.find((x) => x.id === b.dataset.id); eq?.modulos.splice(Number(b.dataset.idx), 1); }); return;
+    case "add-modulo-custom": {
+      const input = app.querySelector<HTMLInputElement>(`#modulo-custom-${b.dataset.id}`);
+      const nome = input?.value.trim(); if (!nome) return;
+      await salvarFichaAtual((f) => {
+        const eq = f.equipamentos.find((x) => x.id === b.dataset.id);
+        if (eq && !eq.modulos.some((x) => x.nome === nome)) eq.modulos.push({ nome, efeito: "Módulo personalizado", personalizado: true });
+      }); return;
     }
-    case "rolar-dano": {
+    case "rolar-dano-equip": {
       if (!t?.ficha) return;
-      const r = rolarDano(danoFaces, danoArea);
-      await anunciar(
-        `${t.ficha.nome} · dano d${r.faces}${r.area ? " (área)" : ""}: ${r.bruto}${r.pisoAplicado ? ` → ${r.final} (Piso de Dano)` : ` = ${r.final}`}`,
-      );
+      const eq = t.ficha.equipamentos.find((x) => x.id === b.dataset.id);
+      if (!eq?.dadoDano) return;
+      const r = rolarDano(eq.dadoDano, false);
+      await anunciar(`${t.ficha.nome} · dano de ${eq.nome} d${r.faces}: ${r.bruto}${r.pisoAplicado ? ` → ${r.final} (Piso de Dano)` : ` = ${r.final}`}`);
       return;
     }
-    case "rolar-bloqueio": {
+    case "rolar-bloqueio-equip": {
       if (!t?.ficha) return;
-      const faces = DADO_BLOQUEIO[t.ficha.armadura];
-      if (!faces) return;
-      await anunciar(`${t.ficha.nome} · bloqueio d${faces}: ${rolarDado(faces)} (dano sofrido = máx(1, dano − bloqueio))`);
+      const eq = t.ficha.equipamentos.find((x) => x.id === b.dataset.id);
+      if (!eq?.dadoBloqueio) return;
+      await anunciar(`${t.ficha.nome} · bloqueio de ${eq.nome} d${eq.dadoBloqueio}: ${rolarDado(eq.dadoBloqueio)} (dano sofrido = máx(1, dano − bloqueio))`);
       return;
     }
     case "rolar-riqueza": {
@@ -642,78 +930,186 @@ async function acao(b: HTMLButtonElement) {
       const det = deteriorarRiqueza(f.dadoRiqueza, r);
       let texto = `${f.nome} · Dado de Riqueza d${f.dadoRiqueza}: ${r}`;
       if (r === 1) {
-        texto += det.esgotou
-          ? f.riqueza <= 1
-            ? " — recursos esgotados!"
-            : " — perde 1 Nível de Riqueza!"
-          : ` — dado deteriora para d${det.dado}`;
-        await salvarFichaAtual((x) => {
-          x.dadoRiqueza = det.dado;
-          if (det.esgotou && x.riqueza > 1) x.riqueza -= 1;
-        });
+        texto += det.esgotou ? (f.riqueza <= 1 ? " — recursos esgotados!" : " — perde 1 Nível de Riqueza!") : ` — dado deteriora para d${det.dado}`;
+        await salvarFichaAtual((x) => { x.dadoRiqueza = det.dado; if (det.esgotou && x.riqueza > 1) x.riqueza -= 1; });
       }
-      await anunciar(texto);
-      return;
+      await anunciar(texto); return;
     }
     case "iniciar-combate":
-      await salvarCombate((c) => {
-        c.ativo = true;
-        c.rodada = 1;
-        c.combatentes.forEach((x) => (x.agiu = false));
-      });
-      return;
+      await salvarCombate((c) => { c.ativo = true; c.rodada = 1; c.combatentes.forEach((x) => (x.agiu = false)); });
+      await anunciar(`Combate iniciado — Rodada 1, iniciativa: ${combate.iniciativa === "aliados" ? "Aliados" : "Inimigos"}`, "sistema"); return;
     case "encerrar-combate":
-      await salvarCombate((c) => (c.ativo = false));
+      await salvarCombate((c) => { c.ativo = false; c.agindoId = null; c.alvoId = null; c.alvosIds = []; c.pendente = null; c.auraMovimentoId = null; });
+      await anunciar("Combate encerrado pelo mestre.", "sistema");
       return;
-    case "nova-rodada":
-      await salvarCombate((c) => {
-        c.rodada += 1;
-        c.combatentes.forEach((x) => (x.agiu = false));
+    case "aba": abaAtual = b.dataset.valor as typeof abaAtual; render(); return;
+    case "toggle-condicao": {
+      if (!ehGM) return;
+      const tok = tokens.find((x) => x.id === b.dataset.id); if (!tok?.ficha) return;
+      const f = structuredClone(tok.ficha);
+      const cond = b.dataset.condicao!;
+      f.condicoes = f.condicoes.includes(cond) ? f.condicoes.filter((x) => x !== cond) : [...f.condicoes, cond];
+      await store.salvarFicha(tok.id, f); await recarregar(); return;
+    }
+    // ----- menu contextual do token -----
+    case "menu-cat": menuCategoria = b.dataset.valor!; render(); return;
+    case "menu-voltar": menuCategoria = null; render(); return;
+    case "menu-cancelar": {
+      menuCategoria = null; movendo = false;
+      await salvarCombate((c) => { c.agindoId = null; c.auraMovimentoId = null; });
+      if (OBR.isAvailable) {
+        await OBR.player.deselect().catch(() => undefined);
+        await OBR.popover.close("com.degrausdedados/menu-token").catch(() => undefined);
+      }
+      render(); return;
+    }
+    case "menu-mover": {
+      if (!menuTokenId) return;
+      movendo = true;
+      await salvarCombate((c) => (c.auraMovimentoId = menuTokenId));
+      render(); return;
+    }
+    case "menu-cancelar-movimento":
+      movendo = false;
+      await salvarCombate((c) => (c.auraMovimentoId = null));
+      render(); return;
+    case "menu-encerrar-movimento": {
+      if (!menuTokenId) return;
+      const tok = tokens.find((x) => x.id === menuTokenId); if (!tok?.ficha) return;
+      const gasto = gastarMovimento(tok.ficha.pa, tok.ficha.par);
+      movendo = false;
+      await salvarCombate((c) => (c.auraMovimentoId = null));
+      if (!gasto) { aviso = "Sem PA/PAr para mover."; render(); return; }
+      const f = structuredClone(tok.ficha); f.pa = gasto.pa; f.par = gasto.par;
+      await store.salvarFicha(menuTokenId, f);
+      await anunciar(`${f.nome} se move (gasta 1 ${gasto.gasto}).`);
+      await recarregar();
+      await talvezEncerrarPorPa(menuTokenId);
+      return;
+    }
+    case "menu-encerrar-turno":
+      if (menuTokenId) await encerrarTurnoCompleto(menuTokenId);
+      return;
+    case "menu-atacar": {
+      if (!menuTokenId) return;
+      const tok = tokens.find((x) => x.id === menuTokenId); if (!tok?.ficha) return;
+      const arma = tok.ficha.equipamentos.find((e) => e.id === b.dataset.id);
+      if (!arma?.dadoDano || tok.ficha.pa < 1) { aviso = "Sem PA para atacar."; render(); return; }
+      const c = combatenteDoMenu();
+      const repetiu = (c?.repetidas ?? []).includes("Atacar");
+      await iniciarMira({
+        tipo: "ataque", atacanteId: menuTokenId, rotulo: `Atacar com ${arma.nome}`,
+        atributo: arma.atributo ?? "FOR", dadoDano: arma.dadoDano, areaRaioQ: 0,
+        degrauBase: repetiu ? -1 : 0, custoPm: 0,
       });
       return;
+    }
+    case "mira-cancelar":
+      await cancelarPendente(false); return;
+    case "reacao-cancelar":
+      await cancelarPendente(true); return;
+    case "reacao-fechar":
+      if (OBR.isAvailable) await OBR.popover.close("com.degrausdedados/menu-token").catch(() => undefined);
+      return;
+    case "reacao-escolher":
+      await resolverPendente(b.dataset.defesa as Defesa, b.dataset.id); return;
+    case "critico-escolher": {
+      const p = combate.pendente;
+      if (p) await resolverPendente(p.defesa ?? "esquiva", p.talentoReacaoId, b.dataset.valor as "impacto" | "abertura");
+      return;
+    }
+    case "menu-acao": {
+      if (!menuTokenId) return;
+      const tok = tokens.find((x) => x.id === menuTokenId); if (!tok?.ficha) return;
+      const nomeAcao = b.dataset.nome!;
+      const cfg = ACOES.find((a) => a.nome === nomeAcao); if (!cfg) return;
+      const f = structuredClone(tok.ficha);
+      // custo: complexa 2 PA (ou 1 PA + 1 PAr); ação 1 PA; reação 1 PAr ou 1 PA
+      let custoPa = 0, custoPar = 0;
+      if (cfg.tipo === "complexa") { if (f.pa >= 2) custoPa = 2; else { custoPa = 1; custoPar = 1; } }
+      else if (cfg.tipo === "reacao") { if (f.par >= 1) custoPar = 1; else custoPa = 1; }
+      else custoPa = 1;
+      if (f.pa < custoPa || f.par < custoPar) { aviso = `Sem PA/PAr para ${nomeAcao}.`; render(); return; }
+      f.pa -= custoPa; f.par -= custoPar;
+      await store.salvarFicha(menuTokenId, f);
+      let texto = `${f.nome} usa ${nomeAcao} (${[custoPa ? `${custoPa} PA` : "", custoPar ? `${custoPar} PAr` : ""].filter(Boolean).join(" + ")})`;
+      if (cfg.teste) {
+        const atr = (cfg.teste.split(" ")[0] as Atributo);
+        if (ATRIBUTOS.includes(atr)) {
+          const c = combatenteDoMenu();
+          const repetiu = (c?.repetidas ?? []).includes(nomeAcao);
+          const r = rolarTeste(repetiu ? -1 : 0, f.atributos[atr], cdTeste);
+          const falhou = r.grau === "falha" || r.grau === "falha-critica";
+          await marcarResultadoTeste(menuTokenId, nomeAcao, falhou);
+          texto += `: ${atr} [${r.dados.join(", ")}] ${fmtMod(r.modificador)} = ${r.total} vs CD ${r.cd} — ${ROTULO_GRAU[r.grau]}`;
+        }
+      }
+      await anunciar(texto);
+      menuCategoria = null;
+      await recarregar();
+      if (cfg.tipo !== "reacao") await talvezEncerrarPorPa(menuTokenId);
+      return;
+    }
+    case "menu-talento": {
+      if (!menuTokenId) return;
+      const tok = tokens.find((x) => x.id === menuTokenId); if (!tok?.ficha) return;
+      const tal = tok.ficha.talentos.find((x) => x.id === b.dataset.id); if (!tal) return;
+      let extra = 0;
+      if (tal.escalavel) {
+        const teto = Math.max(0, REGRAS.tetoPmTalento - tal.custoPm);
+        const resp = window.prompt(`Talento escalável (+*): quantos PM extras? (0 a ${teto})`, "0");
+        if (resp === null) return;
+        extra = Math.max(0, Math.min(teto, Math.trunc(Number(resp) || 0)));
+      }
+      const custoPm = tal.custoPm + extra;
+      const f = tok.ficha;
+      if (f.pm.atual < custoPm || f.pa < tal.custoPa || f.par < tal.custoPar) {
+        aviso = `Saldo insuficiente para ${tal.nome}.`; render(); return;
+      }
+      const areaRaioQ = raioAreaQuadrados(tal.alcance);
+      if (tal.teste || areaRaioQ > 0) {
+        await iniciarMira({
+          tipo: "talento", atacanteId: menuTokenId, rotulo: tal.nome,
+          atributo: tal.teste || "INT", dadoDano: dadoDanoDoTalento(tal),
+          areaRaioQ, degrauBase: 0, custoPm, talentoId: tal.id,
+        });
+        return;
+      }
+      const nova = structuredClone(f);
+      nova.pm.atual -= custoPm; nova.pa -= tal.custoPa; nova.par -= tal.custoPar;
+      await store.salvarFicha(menuTokenId, nova);
+      await anunciar(`${f.nome} usa ${tal.nome} (${custoPm} PM${extra ? `, +${extra} escalado` : ""}${tal.custoPa ? ` · ${tal.custoPa} PA` : ""}${tal.custoPar ? ` · ${tal.custoPar} PAr` : ""})`, "talento");
+      menuCategoria = null;
+      await recarregar();
+      await talvezEncerrarPorPa(menuTokenId);
+      return;
+    }
+    case "nova-rodada":
+      await salvarCombate((c) => { c.rodada += 1; c.combatentes.forEach((x) => (x.agiu = false)); });
+      await anunciar(`Rodada ${combate.rodada} — iniciativa: ${combate.iniciativa === "aliados" ? "Aliados" : "Inimigos"}`, "sistema"); return;
     case "passar-iniciativa":
-      await salvarCombate((c) => (c.iniciativa = c.iniciativa === "aliados" ? "inimigos" : "aliados"));
-      return;
+      await salvarCombate((c) => (c.iniciativa = c.iniciativa === "aliados" ? "inimigos" : "aliados")); return;
     case "add-combatente": {
-      const tok = tokens.find((x) => x.id === b.dataset.id);
-      if (!tok?.ficha) return;
-      const novo: Combatente = {
-        tokenId: tok.id,
-        nome: tok.ficha.nome,
-        grupo: b.dataset.grupo as Grupo,
-        agiu: false,
-        chefe: b.dataset.chefe === "1" || undefined,
-      };
-      await salvarCombate((c) => c.combatentes.push(novo));
-      return;
+      const tok = tokens.find((x) => x.id === b.dataset.id); if (!tok?.ficha) return;
+      const novo: Combatente = { tokenId: tok.id, nome: tok.ficha.nome, grupo: b.dataset.grupo as Grupo, agiu: false, chefe: b.dataset.chefe === "1" || tok.ficha.categoria === "chefe" || undefined };
+      await salvarCombate((c) => c.combatentes.push(novo)); return;
     }
     case "remover-combatente":
-      await salvarCombate((c) => (c.combatentes = c.combatentes.filter((x) => x.tokenId !== b.dataset.id)));
-      return;
+      await salvarCombate((c) => (c.combatentes = c.combatentes.filter((x) => x.tokenId !== b.dataset.id))); return;
     case "turno": {
-      const falhou = b.dataset.falha === "1";
-      const id = b.dataset.id!;
+      const falhou = b.dataset.falha === "1"; const id = b.dataset.id!;
       await salvarCombate((c) => {
-        const quem = c.combatentes.find((x) => x.tokenId === id);
-        if (!quem) return;
+        const quem = c.combatentes.find((x) => x.tokenId === id); if (!quem) return;
         quem.agiu = true;
-        if (falhou) c.iniciativa = quem.grupo === "aliados" ? "inimigos" : "aliados";
-        else c.iniciativa = quem.grupo;
-        if (c.combatentes.length && c.combatentes.every((x) => x.agiu)) {
-          c.rodada += 1;
-          c.combatentes.forEach((x) => (x.agiu = false));
-        }
-      });
-      return;
+        c.iniciativa = falhou ? (quem.grupo === "aliados" ? "inimigos" : "aliados") : quem.grupo;
+        if (c.combatentes.length && c.combatentes.every((x) => x.agiu)) { c.rodada += 1; c.combatentes.forEach((x) => (x.agiu = false)); }
+      }); return;
     }
     case "folego-combatente": {
-      const tok = tokens.find((x) => x.id === b.dataset.id);
-      if (!tok?.ficha) return;
+      const tok = tokens.find((x) => x.id === b.dataset.id); if (!tok?.ficha) return;
       const f = structuredClone(tok.ficha);
-      Object.assign(f, aplicarFolego(f.divida));
-      await store.salvarFicha(tok.id, f);
-      await recarregar();
-      return;
+      Object.assign(f, aplicarFolego(f.divida)); f.bloqueiosGratisUsados = 0;
+      await store.salvarFicha(tok.id, f); await recarregar(); return;
     }
   }
 }
@@ -723,24 +1119,31 @@ function editandoCampo(): boolean {
   return !!el && ["INPUT", "TEXTAREA", "SELECT"].includes(el.tagName);
 }
 
-// ---------------- Boot ----------------
-
 async function boot() {
+  ehGM = await store.ehGM().catch(() => false);
+  grade = await store.getGrade().catch(() => grade);
   combate = await store.getCombate().catch(() => combatePadrao());
-  store.onCombateChange((c) => {
-    combate = c;
-    if (!editandoCampo()) render();
-  });
+  chat = await store.getChat().catch(() => []);
+  store.onCombateChange((c) => { combate = c; if (!editandoCampo()) render(); });
+  store.onChatChange((c) => { chat = c; if (!editandoCampo()) render(); });
   store.onTokensChange(() => void recarregar());
-  store.onRolagemRemota((m) => {
-    registrarLog(m.texto, m.autor);
-    if (!editandoCampo()) render();
-  });
+  store.onRolagemRemota(() => { /* chat persistente chega via onChatChange; notificação é do background */ });
   await recarregar();
+  // Sangrando cobra PV no início do turno de quem vai agir (uma vez por rodada).
+  if (menuTokenId && combate.ativo && combate.agindoId === menuTokenId) {
+    const quem = combate.combatentes.find((c) => c.tokenId === menuTokenId);
+    const tok = tokens.find((x) => x.id === menuTokenId);
+    if (quem && tok?.ficha && tok.ficha.sangrando > 0 && quem.sangramentoRodada !== combate.rodada) {
+      const { ficha, eventos } = aplicarSangramento(tok.ficha);
+      await store.salvarFicha(menuTokenId, ficha);
+      await salvarCombate((c) => {
+        const q = c.combatentes.find((x) => x.tokenId === menuTokenId);
+        if (q) q.sangramentoRodada = c.rodada;
+      });
+      for (const ev of eventos) await anunciar(ev, "condicao");
+      await recarregar();
+    }
+  }
 }
-
-if (OBR.isAvailable) {
-  OBR.onReady(() => void boot());
-} else {
-  void boot();
-}
+if (OBR.isAvailable) OBR.onReady(() => void boot());
+else void boot();
