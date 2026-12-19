@@ -209,3 +209,13 @@ Estimativa 5–10% do limite semanal (uso em 24% em 2026-12-19, reset 25/12 09:1
 4. Publicar + testar na sala
 5. **Teste simulado pela Musa**: combate com 2 personagens de jogador + 4 lacaios, mapa simples, exercitando o fluxo completo; reportar o que funciona, o que não funciona, experiência e pontos de melhoria percebidos.
 - Limpeza da sala (Ilbert 2026-12-19): remover/desativar plugins que não fazem mais sentido; objetivo é mesa que só precisa do nosso plugin. Na etapa 4/5, desativar redundantes (Forge, Rumble, DummySheet, Chronicle, Owl Trackers) na The Fly Party e avaliar Dynamic Fog/Ranges; não apagar a sala (limite 2/2 e conteúdo do Ilbert) sem necessidade.
+- Terminologia: "Ameaças", nunca "Inimigos" (Ilbert 2026-12-19, acompanhando o teste). Corrigir textos da UI.
+- Teste: posicionar tokens alinhados dentro dos quadrados da grade (não empilhados/desalinhados) para movimento funcionar como previsto (Ilbert 2026-12-19).
+- Estética PA/PAr: letras "A" à esquerda e "R" à direita do token, pequenas/elegantes, laranja ou cor original, esmaecem ao gastar (substitui bolinhas).
+
+## Correções v0.3.1 (achados do teste simulado, 2026-12-19)
+- Causa raiz texto invisível: buildText sem textType("PLAIN") renderiza richText vazio — exclamação/números/condições não apareciam. Corrigido + fundo circular na exclamação.
+- Menu do token: disableClickAway (clique de seleção fechava o menu), URL robusta com fallback publicado, fallback popover central, menuAbertoPara só após sucesso, seleção serializada, botão Menu no painel como caminho alternativo, render imediato no boot.
+- PA/PAr: letras "A" à esquerda / "R" à direita, laranja quente, esmaecem ao gastar (pedido do Ilbert, substitui bolinhas).
+- Chat registra fim de turno (sucesso/falha, destino, virada de rodada) também pelo painel; terminologia Ameaças em toda UI/chat.
+- Criação guiada: sincroniza DOM antes de validar, resumo de erros + rola até o primeiro.

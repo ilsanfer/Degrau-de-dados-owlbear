@@ -5,7 +5,7 @@ import { ATRIBUTOS, Atributo, Combatente, Equipamento, EstadoCombate, Ficha, Gru
 import { ACOES, ANCESTRALIDADES, CATEGORIAS, CategoriaAmeaca, KITS, MODULOS_ARMA, MODULOS_ARMADURA, MODULOS_ESCUDO, ORIGENS, PROFISSOES, REGRAS, pvPmMaximos } from "./config";
 import { RascunhoCriacao, construirFicha, rascunhoPadrao, validarCriacao } from "./criacao";
 import { GradeInfo, MensagemRolagem, Store, TokenInfo, criarStore } from "./store";
-import { aplicarFolegoMax, encerrarTurnoEstado, gastarMovimento, opcaoDentroDoAlcance, paParMaximos, viaveis } from "./combate-logic";
+import { aplicarFolegoMax, encerrarTurnoEstado, gastarMovimento, opcaoDentroDoAlcance, paParMaximos, rotuloGrupo, textoFimTurno, viaveis } from "./combate-logic";
 import { CONDICOES_CFG } from "./config";
 import { AcaoPendente, EventoChat } from "./model";
 import { aplicarSangramento, bloqueiosGratuitos, dadoBloqueio, dadoDanoDoTalento, raioAreaQuadrados, resolverAtaque, Defesa } from "./resolucao";
@@ -157,6 +157,7 @@ function viewCriacao(t: TokenInfo): string {
       </div>${erro(`talento-${i}-pm`)}
     </div>`).join("")}
     <label class="campo"><span>Kit inicial</span><select data-criacao="kitId">${KITS.map((k) => `<option value="${k.id}" ${r.kitId === k.id ? "selected" : ""}>${esc(k.nome)}</option>`).join("")}</select></label>${erro("kit")}
+    ${Object.keys(errosCriacao).length ? `<div class="erro-resumo" role="alert"><b>Confira ${Object.keys(errosCriacao).length} ${Object.keys(errosCriacao).length === 1 ? "campo" : "campos"}:</b><ul>${Object.values(errosCriacao).map((e) => `<li>${esc(e)}</li>`).join("")}</ul></div>` : ""}
     <button class="primario grande" data-acao="criar-ficha-guiada">Criar ficha</button>
     <button data-acao="criar-invocado">Preset: O Invocado</button>
   </section>`;
@@ -362,6 +363,7 @@ function viewCombate(t: TokenInfo | null): string {
                       ? `<span class="nota">PV ${f.pv.atual}/${f.pv.max} · PM ${f.pm.atual}/${f.pm.max} · PA ${f.pa} · PAr ${f.par} · Dívida ${f.divida}</span>`
                       : `<span class="nota">dano sofrido: ${Math.max(0, f.pv.max - f.pv.atual)} · PA ${f.pa} · PAr ${f.par}</span>`) : ""}</div>
                   <div class="linha compacta">
+                    ${combate.ativo && !c.agiu && c.grupo === combate.iniciativa ? `<button class="primario" data-acao="abrir-menu-token" data-id="${esc(c.tokenId)}" title="Abrir o menu de ações deste token">Menu</button>` : ""}
                     <button data-acao="turno" data-id="${esc(c.tokenId)}" data-falha="0" title="Concluir turno sem falha: grupo mantém a iniciativa">Sem falha</button>
                     <button data-acao="turno" data-id="${esc(c.tokenId)}" data-falha="1" title="Concluir turno com falha: iniciativa passa ao adversário">Com falha</button>
                     <button data-acao="folego-combatente" data-id="${esc(c.tokenId)}">Fôlego</button>
@@ -380,7 +382,7 @@ function viewCombate(t: TokenInfo | null): string {
   return `
   <section class="cartao combate">
     <div class="secao-topo"><h3>${ICO_ESPADAS} Combate ${combate.ativo ? `· Rodada ${combate.rodada}` : ""}</h3>
-      <span class="nota">${combate.ativo ? `iniciativa: ${combate.iniciativa === "aliados" ? "Aliados" : "Inimigos"}` : "não iniciado"}</span></div>
+      <span class="nota">${combate.ativo ? `iniciativa: ${combate.iniciativa === "aliados" ? "Aliados" : "Ameaças"}` : "não iniciado"}</span></div>
     <div class="linha">
       ${ehGM ? (combate.ativo ? `<button data-acao="encerrar-combate">Encerrar combate</button>` : `<button class="primario" data-acao="iniciar-combate">Iniciar combate</button>`) : `<span class="nota">só o mestre inicia/encerra</span>`}
       <button data-acao="nova-rodada" ${combate.ativo ? "" : "disabled"}>Nova rodada</button>
@@ -390,7 +392,7 @@ function viewCombate(t: TokenInfo | null): string {
       atualFora
         ? `<div class="linha"><span>Adicionar <b>${esc(atualFora.ficha!.nome)}</b>:</span>
             <button data-acao="add-combatente" data-id="${esc(atualFora.id)}" data-grupo="aliados">+ Aliados</button>
-            <button data-acao="add-combatente" data-id="${esc(atualFora.id)}" data-grupo="inimigos">+ Inimigos</button>
+            <button data-acao="add-combatente" data-id="${esc(atualFora.id)}" data-grupo="inimigos">+ Ameaças</button>
             <button data-acao="add-combatente" data-id="${esc(atualFora.id)}" data-grupo="inimigos" data-chefe="1">+ Chefe</button></div>`
         : ""
     }
@@ -400,15 +402,15 @@ function viewCombate(t: TokenInfo | null): string {
             .map(
               (x) => `<div class="linha compacta"><span>${esc(x.ficha!.nome)}</span>
                 <button data-acao="add-combatente" data-id="${esc(x.id)}" data-grupo="aliados">+ Aliados</button>
-                <button data-acao="add-combatente" data-id="${esc(x.id)}" data-grupo="inimigos">+ Inimigos</button>
+                <button data-acao="add-combatente" data-id="${esc(x.id)}" data-grupo="inimigos">+ Ameaças</button>
                 <button data-acao="add-combatente" data-id="${esc(x.id)}" data-grupo="inimigos" data-chefe="1">+ Chefe</button></div>`,
             )
             .join("")
         : ""
     }
     ${grupoView("aliados", "Aliados")}
-    ${grupoView("inimigos", "Inimigos")}
-    <p class="nota">Exclamação = pode agir. Clique no token no mapa para abrir o menu de ações; clicar fora devolve a vez ao grupo. Falha não corta o turno: decide para onde a iniciativa vai ao encerrar. Encerrar combate apaga arcos, bolas e ícones.</p>
+    ${grupoView("inimigos", "Ameaças")}
+    <p class="nota">Exclamação = pode agir. Clique no token no mapa para abrir o menu de ações; clicar fora devolve a vez ao grupo. Falha não corta o turno: decide para onde a iniciativa vai ao encerrar. Encerrar combate apaga arcos, letras A/R e ícones.</p>
   </section>`;
 }
 
@@ -616,12 +618,13 @@ async function encerrarTurnoCompleto(tokenId: string) {
   }
   const rodadaAntes = combate.rodada;
   const nomeQuem = tok?.ficha?.nome ?? "Combatente";
+  const falhouNoTurno = combate.combatentes.find((x) => x.tokenId === tokenId)?.falhou ?? false;
   combate = encerrarTurnoEstado(combate, tokenId);
   combate.auraMovimentoId = null;
   combate.pendente = null; combate.alvosIds = []; combate.alvoId = null;
   await store.salvarCombate(combate);
   movendo = false; menuCategoria = null;
-  await anunciar(`${nomeQuem} encerra o turno (Fôlego de Combate) — iniciativa: ${combate.iniciativa === "aliados" ? "Aliados" : "Inimigos"}${combate.rodada > rodadaAntes ? ` · Rodada ${combate.rodada}` : ""}`, "sistema");
+  await anunciar(`${nomeQuem} encerra o turno ${falhouNoTurno ? "com falha" : "sem falha"} (Fôlego de Combate) — iniciativa com ${rotuloGrupo(combate.iniciativa)}${combate.rodada > rodadaAntes ? ` · Rodada ${combate.rodada} começou` : ""}`, "sistema");
   if (menuTokenId === tokenId && OBR.isAvailable) {
     await OBR.player.deselect().catch(() => undefined);
     await OBR.popover.close("com.degrausdedados/menu-token").catch(() => undefined);
@@ -813,8 +816,27 @@ async function acao(b: HTMLButtonElement) {
       if (rascunho) { rascunho.tipo = b.dataset.valor as RascunhoCriacao["tipo"]; render(); } return;
     case "criar-ficha-guiada": {
       if (!t || !rascunho) return;
+      // Sincroniza o DOM para o rascunho antes de validar (change pode não ter disparado).
+      app.querySelectorAll<HTMLInputElement | HTMLSelectElement>("[data-criacao]").forEach((el) => {
+        (rascunho as any)[el.dataset.criacao!] = el.type === "number" ? Number(el.value) : el.value;
+      });
+      app.querySelectorAll<HTMLInputElement>("[data-criacao-atr]").forEach((el) => {
+        rascunho!.atributos[el.dataset.criacaoAtr as Atributo] = Number(el.value);
+      });
+      app.querySelectorAll<HTMLInputElement | HTMLSelectElement>("[data-criacao-talento]").forEach((el) => {
+        const tal = rascunho!.talentos[Number(el.dataset.criacaoTalento)];
+        if (tal) (tal as any)[el.dataset.sub!] = el.type === "number" ? Number(el.value) : el.value;
+      });
       errosCriacao = validarCriacao(rascunho);
-      if (Object.keys(errosCriacao).length) { render(); return; }
+      if (Object.keys(errosCriacao).length) {
+        render();
+        // Feedback imediato: rola até o resumo/primeiro erro e destaca.
+        requestAnimationFrame(() => {
+          const alvo = app.querySelector<HTMLElement>(".erro-resumo") ?? app.querySelector<HTMLElement>(".erro");
+          alvo?.scrollIntoView({ behavior: "smooth", block: "center" });
+        });
+        return;
+      }
       await store.salvarFicha(t.id, construirFicha(rascunho));
       rascunho = null; await recarregar(); return;
     }
@@ -937,7 +959,7 @@ async function acao(b: HTMLButtonElement) {
     }
     case "iniciar-combate":
       await salvarCombate((c) => { c.ativo = true; c.rodada = 1; c.combatentes.forEach((x) => (x.agiu = false)); });
-      await anunciar(`Combate iniciado — Rodada 1, iniciativa: ${combate.iniciativa === "aliados" ? "Aliados" : "Inimigos"}`, "sistema"); return;
+      await anunciar(`Combate iniciado — Rodada 1, iniciativa: ${combate.iniciativa === "aliados" ? "Aliados" : "Ameaças"}`, "sistema"); return;
     case "encerrar-combate":
       await salvarCombate((c) => { c.ativo = false; c.agindoId = null; c.alvoId = null; c.alvosIds = []; c.pendente = null; c.auraMovimentoId = null; });
       await anunciar("Combate encerrado pelo mestre.", "sistema");
@@ -1086,9 +1108,10 @@ async function acao(b: HTMLButtonElement) {
     }
     case "nova-rodada":
       await salvarCombate((c) => { c.rodada += 1; c.combatentes.forEach((x) => (x.agiu = false)); });
-      await anunciar(`Rodada ${combate.rodada} — iniciativa: ${combate.iniciativa === "aliados" ? "Aliados" : "Inimigos"}`, "sistema"); return;
+      await anunciar(`Rodada ${combate.rodada} — iniciativa: ${combate.iniciativa === "aliados" ? "Aliados" : "Ameaças"}`, "sistema"); return;
     case "passar-iniciativa":
-      await salvarCombate((c) => (c.iniciativa = c.iniciativa === "aliados" ? "inimigos" : "aliados")); return;
+      await salvarCombate((c) => (c.iniciativa = c.iniciativa === "aliados" ? "inimigos" : "aliados"));
+      await anunciar(`Iniciativa passada para ${rotuloGrupo(combate.iniciativa)} (Rodada ${combate.rodada}).`, "sistema"); return;
     case "add-combatente": {
       const tok = tokens.find((x) => x.id === b.dataset.id); if (!tok?.ficha) return;
       const novo: Combatente = { tokenId: tok.id, nome: tok.ficha.nome, grupo: b.dataset.grupo as Grupo, agiu: false, chefe: b.dataset.chefe === "1" || tok.ficha.categoria === "chefe" || undefined };
@@ -1096,14 +1119,56 @@ async function acao(b: HTMLButtonElement) {
     }
     case "remover-combatente":
       await salvarCombate((c) => (c.combatentes = c.combatentes.filter((x) => x.tokenId !== b.dataset.id))); return;
+    case "abrir-menu-token": {
+      const id = b.dataset.id!;
+      await salvarCombate((c) => { c.agindoId = id; });
+      if (OBR.isAvailable) {
+        const base = (() => { try { const u = new URL("index.html", document.baseURI); return u.protocol.startsWith("http") ? u.toString() : "https://ilsanfer.github.io/Degrau-de-dados-owlbear/index.html"; } catch { return "https://ilsanfer.github.io/Degrau-de-dados-owlbear/index.html"; } })();
+        const url = `${base}?menu=${encodeURIComponent(id)}`;
+        const tok = tokens.find((x) => x.id === id);
+        let abriu = false;
+        if (tok?.posicao) {
+          const tela = await OBR.viewport.transformPoint(tok.posicao).catch(() => null);
+          if (tela) {
+            abriu = await OBR.popover.open({
+              id: "com.degrausdedados/menu-token", url, width: 310, height: 540,
+              anchorReference: "POSITION",
+              anchorPosition: { left: tela.x + 40, top: tela.y },
+              anchorOrigin: { horizontal: "LEFT", vertical: "CENTER" },
+              transformOrigin: { horizontal: "LEFT", vertical: "CENTER" },
+              disableClickAway: true,
+            }).then(() => true).catch(() => false);
+          }
+        }
+        if (!abriu) {
+          const [w, h] = await Promise.all([OBR.viewport.getWidth().catch(() => 1200), OBR.viewport.getHeight().catch(() => 800)]);
+          await OBR.popover.open({
+            id: "com.degrausdedados/menu-token", url, width: 310, height: 540,
+            anchorReference: "POSITION",
+            anchorPosition: { left: Math.max(8, w / 2 - 155), top: Math.max(8, h / 2 - 270) },
+            anchorOrigin: { horizontal: "LEFT", vertical: "TOP" },
+            transformOrigin: { horizontal: "LEFT", vertical: "TOP" },
+            disableClickAway: true,
+          }).catch((e) => console.warn("[Degraus] abrir menu pelo painel falhou", e));
+        }
+      }
+      return;
+    }
     case "turno": {
       const falhou = b.dataset.falha === "1"; const id = b.dataset.id!;
+      const quemAntes = combate.combatentes.find((x) => x.tokenId === id);
+      const rodadaAntes = combate.rodada;
       await salvarCombate((c) => {
         const quem = c.combatentes.find((x) => x.tokenId === id); if (!quem) return;
         quem.agiu = true;
         c.iniciativa = falhou ? (quem.grupo === "aliados" ? "inimigos" : "aliados") : quem.grupo;
+        if (c.agindoId === id) c.agindoId = null;
         if (c.combatentes.length && c.combatentes.every((x) => x.agiu)) { c.rodada += 1; c.combatentes.forEach((x) => (x.agiu = false)); }
-      }); return;
+      });
+      if (quemAntes) {
+        await anunciar(textoFimTurno(quemAntes.nome, falhou, combate.iniciativa, rodadaAntes, combate.rodada), "sistema");
+      }
+      return;
     }
     case "folego-combatente": {
       const tok = tokens.find((x) => x.id === b.dataset.id); if (!tok?.ficha) return;
@@ -1120,6 +1185,7 @@ function editandoCampo(): boolean {
 }
 
 async function boot() {
+  render(); // esqueleto imediato: popover nunca abre cinza em branco
   ehGM = await store.ehGM().catch(() => false);
   grade = await store.getGrade().catch(() => grade);
   combate = await store.getCombate().catch(() => combatePadrao());

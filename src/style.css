@@ -226,3 +226,6 @@ textarea { width: 100%; box-sizing: border-box; }
 .menu-opcoes button.submenu { margin-left: 18px; font-weight: 500; border-style: dashed; }
 .menu-rodape { border-top: 1px solid var(--borda-suave); padding-top: 8px; }
 .combatente.agiu { opacity: .55; }
+
+.erro-resumo{background:#3d1626;border:1px solid #e05260;border-radius:10px;padding:10px 14px;margin:10px 0;color:#ffd9de}
+.erro-resumo ul{margin:6px 0 0;padding-left:18px}

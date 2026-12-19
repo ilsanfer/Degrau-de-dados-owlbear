@@ -82,3 +82,11 @@ test("pontos do arco cobrem início e fim", () => {
   assert.ok(Math.abs(Math.hypot(pts[0].x, pts[0].y) - 100) < 0.001);
   assert.ok(pts.every((p) => p.y < 20)); // arco superior
 });
+
+import { rotuloGrupo, textoFimTurno } from "../src/combate-logic.ts";
+test("terminologia: Ameaças, nunca Inimigos; chat de fim de turno", () => {
+  assert.equal(rotuloGrupo("inimigos"), "Ameaças");
+  assert.equal(rotuloGrupo("aliados"), "Aliados");
+  assert.match(textoFimTurno("Fighter", true, "inimigos", 1, 1), /com falha.*iniciativa com Ameaças/);
+  assert.match(textoFimTurno("Lacaio", false, "aliados", 1, 2), /sem falha.*Rodada 2 começou/);
+});

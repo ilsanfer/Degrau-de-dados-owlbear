@@ -178,3 +178,16 @@ export function siglaCondicao(nome: string): string {
   };
   return mapa[nome] ?? nome.slice(0, 2);
 }
+
+/** Rótulo visível do grupo (terminologia do sistema: Ameaças, nunca Inimigos). */
+export function rotuloGrupo(g: Grupo): string {
+  return g === "aliados" ? "Aliados" : "Ameaças";
+}
+
+/** Texto do evento de chat ao encerrar um turno. */
+export function textoFimTurno(
+  nome: string, falhou: boolean, iniciativa: Grupo, rodadaAntes: number, rodadaDepois: number,
+): string {
+  return `${nome} encerra o turno ${falhou ? "com falha" : "sem falha"} — iniciativa com ${rotuloGrupo(iniciativa)}` +
+    (rodadaDepois > rodadaAntes ? ` · Rodada ${rodadaDepois} começou` : "");
+}

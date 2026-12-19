@@ -1,4 +1,4 @@
-// Desenho sobre os tokens em combate (etapa 2): arcos PV/PM, bolas PA/PAr,
+// Desenho sobre os tokens em combate (etapa 2): arcos PV/PM, letras A/R de PA/PAr,
 // exclamação de iniciativa, ícone de alvo, ícones de condição e aura de movimento.
 // Itens anexados ao token (attachedTo) com metadata própria; sincronização por
 // chave+assinatura para não duplicar. Só o cliente do GM sincroniza (itens de
@@ -35,7 +35,11 @@ function textoItem(
   texto: string, centro: { x: number; y: number }, tamanho: number, cor: string, largura: number,
 ) {
   return buildText()
+    // PLAIN é obrigatório: sem isso o SDK renderiza o richText (vazio) e o
+    // texto some — causa raiz de exclamação/números invisíveis na v0.3.0.
+    .textType("PLAIN")
     .plainText(texto)
+    .fontFamily("Georgia, 'Times New Roman', serif")
     .fontSize(tamanho)
     .fontWeight(800)
     .textAlign("CENTER")
@@ -117,44 +121,50 @@ export async function sincronizarIndicadores(
       // Números só de aliados (ameaça: nunca em item de cena)
       if (ehAliado) {
         const fonte = Math.max(13, raio * 0.34);
-        add("num-pv", { v: ficha.pv.atual, m: ficha.pv.max, fonte: Math.round(fonte) }, (b) => b.aplicar(
+        add("num-pv", { v2: 2, v: ficha.pv.atual, m: ficha.pv.max, fonte: Math.round(fonte) }, (b) => b.aplicar(
           textoItem(`${ficha.pv.atual}/${ficha.pv.max}`, { x: centro.x, y: centro.y - raioArco - fonte * 0.75 }, fonte, "#ffb3ba", raioArco * 2)).build());
-        add("num-pm", { v: ficha.pm.atual, m: ficha.pm.max, fonte: Math.round(fonte) }, (b) => b.aplicar(
+        add("num-pm", { v2: 2, v: ficha.pm.atual, m: ficha.pm.max, fonte: Math.round(fonte) }, (b) => b.aplicar(
           textoItem(`${ficha.pm.atual}/${ficha.pm.max}`, { x: centro.x, y: centro.y + raioArco + fonte * 0.75 }, fonte, "#b9d2ff", raioArco * 2)).build());
       }
 
-      // Bolas PA (brancas, esquerda) e PAr (cinza, direita); apagadas ao gastar
+      // PA = letras "A" à esquerda do token; PAr = letras "R" à direita.
+      // Laranja quente (combina com o roxo dark fantasy), pequenas e elegantes;
+      // gastas esmaecem em vez de sumir.
       const maximos = paParMaximos(ficha.tipo, ficha.categoria);
-      const raioBola = Math.max(7, raio * 0.15);
-      const yBolas = centro.y - raioArco - raioBola * 1.6;
+      const fonteLetra = Math.max(15, raio * 0.42);
+      const passoLetra = fonteLetra * 1.05;
+      const yLetras = centro.y - ((Math.max(maximos.pa, maximos.par) - 1) * passoLetra) / 2;
       for (let i = 0; i < maximos.pa; i++) {
         const cheia = i < ficha.pa;
-        add(`bola-pa-${i}`, { cheia, raioBola: Math.round(raioBola), total: maximos.pa }, (b) => b.aplicar(buildShape()
-          .shapeType("CIRCLE").width(raioBola * 2).height(raioBola * 2)
-          .position({ x: centro.x - raioArco + i * raioBola * 2.4, y: yBolas })
-          .fillColor(cheia ? "#ffffff" : "#3a3550").fillOpacity(cheia ? 0.95 : 0.55)
-          .strokeColor(OURO).strokeOpacity(0.8).strokeWidth(1.5)).build());
+        add(`letra-pa-${i}`, { v: 2, cheia, fonte: Math.round(fonteLetra) }, (b) => b.aplicar(
+          textoItem("A", { x: centro.x - raioArco - fonteLetra * 0.55, y: yLetras + i * passoLetra },
+            fonteLetra, cheia ? "#f5a623" : "#574f6e", fonteLetra)).build());
       }
       for (let i = 0; i < maximos.par; i++) {
         const cheia = i < ficha.par;
-        add(`bola-par-${i}`, { cheia, raioBola: Math.round(raioBola) }, (b) => b.aplicar(buildShape()
-          .shapeType("CIRCLE").width(raioBola * 2).height(raioBola * 2)
-          .position({ x: centro.x + raioArco - raioBola * 2 - i * raioBola * 2.4, y: yBolas })
-          .fillColor(cheia ? "#9aa0b4" : "#3a3550").fillOpacity(cheia ? 0.95 : 0.55)
-          .strokeColor("#cfd3e6").strokeOpacity(0.7).strokeWidth(1.5)).build());
+        add(`letra-par-${i}`, { v: 2, cheia, fonte: Math.round(fonteLetra) }, (b) => b.aplicar(
+          textoItem("R", { x: centro.x + raioArco + fonteLetra * 0.55, y: yLetras + i * passoLetra },
+            fonteLetra, cheia ? "#f5a623" : "#574f6e", fonteLetra)).build());
       }
 
       // Exclamação discreta de quem pode agir / está agindo
       if (exclamacoes.has(c.tokenId)) {
-        const fonte = Math.max(20, raio * 0.55);
-        add("exclamacao", { fonte: Math.round(fonte), agindo: combate.agindoId === c.tokenId }, (b) => b.aplicar(
-          textoItem("!", { x: centro.x + raioArco * 0.82, y: centro.y - raioArco - fonte * 0.45 }, fonte,
-            combate.agindoId === c.tokenId ? OURO : "#e8ddba", fonte)).build());
+        const fonte = Math.max(22, raio * 0.6);
+        const ex = centro.x + raioArco * 0.82;
+        const ey = centro.y - raioArco - fonte * 0.45;
+        add("exclamacao-fundo", { v: 2, fonte: Math.round(fonte) }, (b) => b.aplicar(buildShape()
+          .shapeType("CIRCLE").width(fonte * 1.15).height(fonte * 1.15)
+          .position({ x: ex - fonte * 0.575, y: ey - fonte * 0.575 })
+          .fillColor("#1d1430").fillOpacity(0.92)
+          .strokeColor(OURO).strokeOpacity(0.9).strokeWidth(2)).build());
+        add("exclamacao", { v: 2, fonte: Math.round(fonte), agindo: combate.agindoId === c.tokenId }, (b) => b.aplicar(
+          textoItem("!", { x: ex, y: ey }, fonte,
+            combate.agindoId === c.tokenId ? OURO : "#f3e5bb", fonte)).build());
       }
       // Ícone de alvo
       if (combate.alvoId === c.tokenId || (combate.alvosIds ?? []).includes(c.tokenId)) {
         const fonte = Math.max(20, raio * 0.55);
-        add("alvo", { fonte: Math.round(fonte) }, (b) => b.aplicar(
+        add("alvo", { v: 2, fonte: Math.round(fonte) }, (b) => b.aplicar(
           textoItem("◎", { x: centro.x - raioArco * 0.82, y: centro.y - raioArco - fonte * 0.45 }, fonte, "#e05260", fonte)).build());
       }
       // Ícones pequenos de condições ativas (canto inferior esquerdo)

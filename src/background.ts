@@ -11,7 +11,18 @@ import {
 // menu contextual ao selecionar token em combate e câmera sincronizada.
 
 const MENU_ID = "com.degrausdedados/menu-token";
-const urlBase = () => new URL("index.html", document.baseURI).toString();
+const URL_PUBLICADA = "https://ilsanfer.github.io/Degrau-de-dados-owlbear/index.html";
+// URL da página da extensão: deriva da própria página de fundo; se o iframe
+// vier com base estranha (about:srcdoc/blob), cai para a URL publicada —
+// era uma causa provável do popover cinza em branco no teste v0.3.0.
+const urlBase = () => {
+  try {
+    const u = new URL("index.html", document.baseURI);
+    if (u.protocol === "https:" || u.protocol === "http:") return u.toString();
+  } catch { /* cai para a publicada */ }
+  return URL_PUBLICADA;
+};
+const log = (...args: unknown[]) => console.info("[Degraus]", ...args);
 
 async function lerCombate(): Promise<EstadoCombate> {
   const meta = await OBR.room.getMetadata().catch(() => ({}));
@@ -58,19 +69,50 @@ async function focarCamera(x: number, y: number, dpi: number) {
 }
 
 let menuAbertoPara: string | null = null;
-async function abrirPopoverAncorado(url: string, tokenId: string, largura = 310, altura = 540) {
+async function abrirPopoverAncorado(url: string, tokenId: string, largura = 310, altura = 540): Promise<boolean> {
   const items = await OBR.scene.items.getItems((i) => i.id === tokenId).catch(() => []);
   const token = items[0];
   const tela = token
-    ? await OBR.viewport.transformPoint(token.position).catch(() => ({ x: 80, y: 120 }))
-    : { x: 80, y: 120 };
-  await OBR.popover.open({
-    id: MENU_ID, url, width: largura, height: altura,
-    anchorReference: "POSITION",
-    anchorPosition: { left: tela.x + 40, top: tela.y },
-    anchorOrigin: { horizontal: "LEFT", vertical: "CENTER" },
-    transformOrigin: { horizontal: "LEFT", vertical: "CENTER" },
-  }).catch(() => undefined);
+    ? await OBR.viewport.transformPoint(token.position).catch(() => null)
+    : null;
+  // disableClickAway: o clique que seleciona o token não pode fechar o menu
+  // que ele mesmo acabou de abrir (causa provável do menu invisível na v0.3.0).
+  if (tela && Number.isFinite(tela.x) && Number.isFinite(tela.y)) {
+    try {
+      await OBR.popover.open({
+        id: MENU_ID, url, width: largura, height: altura,
+        anchorReference: "POSITION",
+        anchorPosition: { left: tela.x + 40, top: tela.y },
+        anchorOrigin: { horizontal: "LEFT", vertical: "CENTER" },
+        transformOrigin: { horizontal: "LEFT", vertical: "CENTER" },
+        disableClickAway: true,
+      });
+      log("menu aberto ancorado", tokenId, url);
+      return true;
+    } catch (e) {
+      console.warn("[Degraus] popover ancorado falhou, tentando central", e);
+    }
+  }
+  // Fallback: popover central da tela.
+  try {
+    const [w, h] = await Promise.all([
+      OBR.viewport.getWidth().catch(() => 1200),
+      OBR.viewport.getHeight().catch(() => 800),
+    ]);
+    await OBR.popover.open({
+      id: MENU_ID, url, width: largura, height: altura,
+      anchorReference: "POSITION",
+      anchorPosition: { left: Math.max(8, w / 2 - largura / 2), top: Math.max(8, h / 2 - altura / 2) },
+      anchorOrigin: { horizontal: "LEFT", vertical: "TOP" },
+      transformOrigin: { horizontal: "LEFT", vertical: "TOP" },
+      disableClickAway: true,
+    });
+    log("menu aberto (fallback central)", tokenId, url);
+    return true;
+  } catch (e) {
+    console.warn("[Degraus] popover central também falhou", e);
+    return false;
+  }
 }
 
 async function tratarSelecao(selecao: string[] | undefined) {
@@ -102,8 +144,8 @@ async function tratarSelecao(selecao: string[] | undefined) {
       combate.alvosIds = alvoIds;
       combate.alvoId = alvoIds[0] ?? null;
       await salvarCombate(combate);
-      menuAbertoPara = null;
-      await abrirPopoverAncorado(`${urlBase()}?reacao=${encodeURIComponent(alvoIds[0])}`, alvoIds[0]);
+      menuAbertoPara = (await abrirPopoverAncorado(`${urlBase()}?reacao=${encodeURIComponent(alvoIds[0])}`, alvoIds[0]))
+        ? `reacao:${alvoIds[0]}` : null;
       return;
     }
   }
@@ -135,8 +177,8 @@ async function tratarSelecao(selecao: string[] | undefined) {
     }
   }
   if (menuAbertoPara !== id) {
-    menuAbertoPara = id;
-    await abrirPopoverAncorado(`${urlBase()}?menu=${encodeURIComponent(id)}`, id);
+    // Só marca como aberto se abriu de verdade; senão o próximo clique tenta de novo.
+    menuAbertoPara = (await abrirPopoverAncorado(`${urlBase()}?menu=${encodeURIComponent(id)}`, id)) ? id : null;
   }
 }
 
@@ -177,7 +219,16 @@ OBR.onReady(() => {
     }
   });
 
-  OBR.player.onChange((player) => void tratarSelecao(player.selection));
+  // Serializa o tratamento de seleção: eventos rápidos não se atropelam
+  // lendo/gravando o estado de combate fora de ordem.
+  let filaSelecao: Promise<void> = Promise.resolve();
+  const enfileirarSelecao = (selecao: string[] | undefined) => {
+    filaSelecao = filaSelecao
+      .then(() => tratarSelecao(selecao))
+      .catch((e) => console.warn("[Degraus] erro ao tratar seleção", e));
+  };
+  OBR.player.onChange((player) => { log("seleção mudou", player.selection); enfileirarSelecao(player.selection); });
+  void OBR.player.getSelection().then((sel) => { if (sel?.length) enfileirarSelecao(sel); }).catch(() => undefined);
   OBR.scene.items.onChange(() => agendarSincronizacao());
   OBR.room.onMetadataChange(() => agendarSincronizacao());
   OBR.scene.onReadyChange(() => agendarSincronizacao());
